@@ -7,7 +7,7 @@ full-board insertions). No key presses.
              rectangle and L pegs are the CAD's mirror images).
 2. approach  probe_board to extract.approach_height_mm above the hole (ROS), unless --here (the arm is still over
              the peg: the campaign right after the insert). robot.launch is then stopped.
-3. pull      peg_search extract (libfranka, rl_manip robot_session): fingers open to the seat width + 2 x
+3. pull      peg_search extract (libfranka, pipeline/robot_session): fingers open to the seat width + 2 x
              extract.open_margin_mm, joint moves over the peg and down to extract.hover_mm above it; then a Cartesian
              impedance stiff in z, soft in x, y, tilt and yaw (extract.stiffness): down until the fingers' roof
              touches the peg top (that sets the grasp height, as the fingers' README asks), press, grasp at the seat

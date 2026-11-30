@@ -1,0 +1,30 @@
+# docker compose build            # libfranka 0.9.2 image (once)
+# docker compose run --rm robot   # shell in /ws (this folder), see README.md
+#
+# The host must run a PREEMPT_RT kernel (uname -a shows PREEMPT_RT) and reach the robot's FCI
+# address over a wired link. The container shares the host network and may use real-time
+# priorities (libfranka's control loop runs SCHED_FIFO and refuses to start without it).
+services:
+  robot:
+    build:
+      context: docker
+    image: peg-search-libfranka-0.9.2
+    network_mode: host
+    cap_add:
+      - SYS_NICE
+    ulimits:
+      rtprio: 99
+      memlock: -1
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      - HOME=/tmp
+      - ROBOT=${ROBOT:-172.16.0.2}  # FCI address; ROBOT=<ip> docker compose run ... for another
+      # Load beyond the Desk end effector (flange frame), passed as $LOAD to peg_search / level_pose.
+      # The ROS set_load values (2026-11-19). LOAD= docker compose run ... for none, or LOAD="--load-mass ..." for another.
+      - LOAD=${LOAD---load-mass 0.68 --load-com 0.02 -0.10 -0.12}
+    volumes:
+      - .:/ws
+    working_dir: /ws
+    stdin_open: true
+    tty: true
+    command: bash

@@ -49,3 +49,18 @@ def test_close_on_peg_accepts_up_to_cad_plus_1mm(monkeypatch, width, ok):
         with pytest.raises(PipelineError):
             cli.close_on_peg(cfg, "round")
     assert calls[0][0] == "close" and float(calls[0][2]) == pytest.approx(0.0005)
+
+
+def test_robot_session_is_in_the_workspace_and_old_session_configs_follow(tmp_path):
+    """robot_session moved from ../rl_manip into pipeline/ (2026-11-30); session snapshots naming the old one use it."""
+    cfg = Config.template()
+    here = cfg.workspace / "pipeline" / "robot_session"
+    assert (here / "docker-compose.yml").exists() and (here / "controller" / "peg_search.cpp").exists()
+    s = insert.settings(cfg)
+    for value in (s["robot_session"], "../rl_manip/robot_session", "../rl_manip/robot_session/"):
+        try:
+            path = insert.robot_session_dir(cfg, {**s, "robot_session": value})
+        except PipelineError as error:  # build/ missing on a checkout that has not built it
+            assert str(here) in str(error)
+            continue
+        assert path == here.resolve()

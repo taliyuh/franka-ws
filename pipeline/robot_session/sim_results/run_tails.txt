@@ -1,0 +1,80 @@
+== h5_robot_spiral_r3_fixed
+run_dir=logs/peg_board_controller_compare/c0.03mm_spiral_joint_h5_r3_fixed_20261101_121707
+Panda at (0.5, 0.0, 0.05): q [ 0.026  0.301  0.006 -2.396 -0.004  2.696  0.822], reflected inertia at the tip (kg, kg m^2) [ 8.926  5.515 10.333  1.09   0.628  0.103]
+  stiff3000_rot200: tip stiffness x y z [3000. 3000.  100.] N/m, rx ry rz [200. 200.   5.] Nm/rad; 6 N press by the z spring moves the tip xy [0. 0.] um and tilts it [0. 0.] deg
+clearance 0.03 mm: radial gap 15.00 um, spiral pitch 24.0 um
+tracking v 2 mm/s: 29489 steps 3376s
+  variant stiff3000_rot200, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 2, coverage 0.685, coverage_ideal 0.999, cross_track_rms_um 6.6, cross_track_max_um 14.3, tip_travel_ratio 0.575, tip_minus_target_um 1.87, press_n_mean 6.11, press_n_std 0.372
+  variant stiff3000_rot200, press_n 6, arm_friction_n 1, wobble_um 0, speed_mm_s 2, coverage 0.561, coverage_ideal 0.999, cross_track_rms_um 6.41, cross_track_max_um 13, tip_travel_ratio 0.48, tip_minus_target_um 1.76, press_n_mean 6.13, press_n_std 0.87
+spirals: 80 worlds, 29489 steps 4752s
+  variant stiff3000_rot200, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 2, insert_press_n 6, inserted 0.725, captured 0.725, predicted_coverage 0.685, time_median_s 384, time_max_s 571
+  variant stiff3000_rot200, press_n 6, arm_friction_n 1, wobble_um 0, speed_mm_s 2, insert_press_n 6, inserted 0.5, captured 0.6, predicted_coverage 0.561, time_median_s 395, time_max_s 559
+== h5_robot_spiral_r2_fixed
+run_dir=logs/peg_board_controller_compare/c0.03mm_spiral_joint_h5_r2_fixed_20261101_095732
+Panda at (0.5, 0.0, 0.05): q [ 0.026  0.301  0.006 -2.396 -0.004  2.696  0.822], reflected inertia at the tip (kg, kg m^2) [ 8.926  5.515 10.333  1.09   0.628  0.103]
+  stiff3000_rot200: tip stiffness x y z [3000. 3000.  100.] N/m, rx ry rz [200. 200.   5.] Nm/rad; 6 N press by the z spring moves the tip xy [0. 0.] um and tilts it [0. 0.] deg
+clearance 0.03 mm: radial gap 15.00 um, spiral pitch 24.0 um
+tracking v 2 mm/s: 13127 steps 1508s
+  variant stiff3000_rot200, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 2, coverage 0.382, coverage_ideal 0.998, cross_track_rms_um 6.17, cross_track_max_um 14.3, tip_travel_ratio 0.31, tip_minus_target_um 1.87, press_n_mean 6.11, press_n_std 0.402
+  variant stiff3000_rot200, press_n 6, arm_friction_n 1, wobble_um 0, speed_mm_s 2, coverage 0.256, coverage_ideal 0.998, cross_track_rms_um 5.73, cross_track_max_um 13, tip_travel_ratio 0.213, tip_minus_target_um 1.76, press_n_mean 6.14, press_n_std 0.879
+spirals: 80 worlds, 13127 steps 2115s
+  variant stiff3000_rot200, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 2, insert_press_n 6, inserted 0.45, captured 0.45, predicted_coverage 0.382, time_median_s 194, time_max_s 262
+  variant stiff3000_rot200, press_n 6, arm_friction_n 1, wobble_um 0, speed_mm_s 2, insert_press_n 6, inserted 0.225, captured 0.3, predicted_coverage 0.256, time_median_s 190, time_max_s 254
+== ctrl_c0.2_spirals_fixed
+  variant accel_tcp_tip, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, coverage 0.334, coverage_ideal 0.996, cross_track_rms_um 42.8, cross_track_max_um 80.3, tip_travel_ratio 0.301, tip_minus_target_um 1.81e+03, press_n_mean 2.8, press_n_std 1.68
+  variant accel_tcp_tip, press_n 2, arm_friction_n 1, wobble_um 0, speed_mm_s 5, coverage 0.115, coverage_ideal 0.996, cross_track_rms_um 45.5, cross_track_max_um 80.6, tip_travel_ratio 0.168, tip_minus_target_um 1.81e+03, press_n_mean 2.78, press_n_std 2.03
+  variant stiff_tcp_tip, press_n 6, arm_friction_n 0, wobble_um 0, speed_mm_s 5, coverage 0.694, coverage_ideal 0.996, cross_track_rms_um 42.2, cross_track_max_um 80, tip_travel_ratio 0.569, tip_minus_target_um 2.22, press_n_mean 6, press_n_std 0.0246
+  variant stiff_tcp_tip, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, coverage 0.576, coverage_ideal 0.996, cross_track_rms_um 40.9, cross_track_max_um 89, tip_travel_ratio 0.463, tip_minus_target_um 1.31, press_n_mean 6, press_n_std 0.00743
+  variant stiff_tcp_tip, press_n 6, arm_friction_n 1, wobble_um 0, speed_mm_s 5, coverage 0.448, coverage_ideal 0.996, cross_track_rms_um 39.7, cross_track_max_um 82.7, tip_travel_ratio 0.359, tip_minus_target_um 0.351, press_n_mean 6, press_n_std 0.00757
+  variant stiff_tcp_tip, press_n 2, arm_friction_n 0, wobble_um 0, speed_mm_s 5, coverage 0.942, coverage_ideal 0.996, cross_track_rms_um 46.5, cross_track_max_um 80.1, tip_travel_ratio 0.868, tip_minus_target_um 2.23, press_n_mean 2.01, press_n_std 0.0347
+  variant stiff_tcp_tip, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, coverage 0.872, coverage_ideal 0.996, cross_track_rms_um 44.3, cross_track_max_um 80, tip_travel_ratio 0.781, tip_minus_target_um 0.0269, press_n_mean 2, press_n_std 0.0184
+  variant stiff_tcp_tip, press_n 2, arm_friction_n 1, wobble_um 0, speed_mm_s 5, coverage 0.778, coverage_ideal 0.996, cross_track_rms_um 44.7, cross_track_max_um 82.8, tip_travel_ratio 0.683, tip_minus_target_um 0.00194, press_n_mean 2, press_n_std 0.0152
+  variant stiff3k_tcp_tip, press_n 6, arm_friction_n 0, wobble_um 0, speed_mm_s 5, coverage 0.911, coverage_ideal 0.996, cross_track_rms_um 46.2, cross_track_max_um 80.1, tip_travel_ratio 0.825, tip_minus_target_um 2.18, press_n_mean 6.01, press_n_std 0.056
+  variant stiff3k_tcp_tip, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, coverage 0.877, coverage_ideal 0.996, cross_track_rms_um 45.6, cross_track_max_um 80.8, tip_travel_ratio 0.779, tip_minus_target_um 1.26, press_n_mean 6, press_n_std 0.0193
+  variant stiff3k_tcp_tip, press_n 6, arm_friction_n 1, wobble_um 0, speed_mm_s 5, coverage 0.835, coverage_ideal 0.996, cross_track_rms_um 44.9, cross_track_max_um 80.2, tip_travel_ratio 0.73, tip_minus_target_um 0.342, press_n_mean 6, press_n_std 0.014
+  variant stiff3k_tcp_tip, press_n 2, arm_friction_n 0, wobble_um 0, speed_mm_s 5, coverage 0.979, coverage_ideal 0.996, cross_track_rms_um 46.9, cross_track_max_um 80.1, tip_travel_ratio 0.944, tip_minus_target_um 2.21, press_n_mean 2.01, press_n_std 0.0635
+  variant stiff3k_tcp_tip, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, coverage 0.957, coverage_ideal 0.996, cross_track_rms_um 47.6, cross_track_max_um 80.1, tip_travel_ratio 0.91, tip_minus_target_um 0.0267, press_n_mean 1.99, press_n_std 0.0897
+  variant stiff3k_tcp_tip, press_n 2, arm_friction_n 1, wobble_um 0, speed_mm_s 5, coverage 0.924, coverage_ideal 0.996, cross_track_rms_um 47.3, cross_track_max_um 80.3, tip_travel_ratio 0.869, tip_minus_target_um 0.00194, press_n_mean 2, press_n_std 0.0297
+spirals: 1000 worlds, 5066 steps 3953s
+  variant asis_ne_flange, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0, captured 0.1, predicted_coverage 0.01, time_median_s nan, time_max_s nan
+  variant asis_ne_flange, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0.27, captured 0.45, predicted_coverage 0.338, time_median_s 68, time_max_s 98
+  variant asis_ne_hand, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0, captured 0.12, predicted_coverage 0.0225, time_median_s nan, time_max_s nan
+  variant asis_ne_hand, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0.34, captured 0.55, predicted_coverage 0.528, time_median_s 55.5, time_max_s 98.2
+  variant accel_tcp_tip, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0, captured 0.09, predicted_coverage 0.00775, time_median_s nan, time_max_s nan
+  variant accel_tcp_tip, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0.2, captured 0.41, predicted_coverage 0.334, time_median_s 70.9, time_max_s 94.7
+  variant stiff_tcp_tip, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0.65, captured 0.65, predicted_coverage 0.576, time_median_s 64.8, time_max_s 97.9
+  variant stiff_tcp_tip, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0.77, captured 0.82, predicted_coverage 0.872, time_median_s 50.7, time_max_s 96.2
+  variant stiff3k_tcp_tip, press_n 6, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0.9, captured 0.9, predicted_coverage 0.877, time_median_s 56.1, time_max_s 98.6
+  variant stiff3k_tcp_tip, press_n 2, arm_friction_n 0.5, wobble_um 0, speed_mm_s 5, insert_press_n 6, inserted 0.92, captured 0.92, predicted_coverage 0.957, time_median_s 52.2, time_max_s 98.3
+== tilt_v3_c0.03
+run_dir=logs/peg_board_tilt_insertion/round_c0.03mm_20261031_152453, 5508 worlds
+590 steps 2032s
+outcomes: inserted 0.099, missed 0.718, shallow 0.125, jammed 0.058
+tilt 3 k 3000 friction 0 wobble 50 k_rot 50: insert band 1.33 mm, detect band 1.58 mm, insert|detect 0.84, shallow 0.00, median 9.0s, peak 55.5 N
+tilt 2 k 1500 friction 0 wobble 0 k_rot 50: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.9s, peak 36.8 N
+tilt 2 k 1500 friction 0 wobble 0 k_rot 200: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.7s, peak 8.5 N
+tilt 2 k 3000 friction 0 wobble 0 k_rot 50: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.7s, peak 30.7 N
+tilt 2 k 3000 friction 0 wobble 0 k_rot 200: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.5s, peak 10.4 N
+tilt 2 k 3000 friction 0 wobble 15 k_rot 50: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.7s, peak 48.8 N
+tilt 2 k 3000 friction 0 wobble 15 k_rot 200: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.5s, peak 76.7 N
+tilt 2 k 3000 friction 0 wobble 50 k_rot 50: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.7s, peak 55.5 N
+tilt 3 k 1500 friction 0 wobble 0 k_rot 50: insert band 1.25 mm, detect band 1.75 mm, insert|detect 0.71, shallow 0.00, median 9.2s, peak 30.9 N
+tilt 3 k 1500 friction 0 wobble 0 k_rot 200: insert band 1.25 mm, detect band 1.75 mm, insert|detect 0.71, shallow 0.00, median 9.0s, peak 8.7 N
+tilt 3 k 3000 friction 0 wobble 0 k_rot 50: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.9s, peak 9.4 N
+tilt 3 k 3000 friction 0 wobble 0 k_rot 200: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.8s, peak 9.4 N
+== tilt_v3_c0.2
+run_dir=logs/peg_board_tilt_insertion/round_c0.2mm_20261031_173524, 5508 worlds
+599 steps 2063s
+outcomes: inserted 0.181, missed 0.689, shallow 0.125, jammed 0.005
+tilt 3 k 1500 friction 0 wobble 0 k_rot 50: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.4s, peak 10.0 N
+tilt 3 k 1500 friction 0 wobble 0 k_rot 200: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.3s, peak 74.5 N
+tilt 3 k 3000 friction 0 wobble 0 k_rot 50: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.4s, peak 21.9 N
+tilt 3 k 3000 friction 0 wobble 0 k_rot 200: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.3s, peak 81.6 N
+tilt 3 k 3000 friction 0 wobble 15 k_rot 50: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.4s, peak 112.2 N
+tilt 3 k 3000 friction 0 wobble 15 k_rot 200: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.2s, peak 77.0 N
+tilt 3 k 3000 friction 0 wobble 50 k_rot 50: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.4s, peak 101.1 N
+tilt 3 k 3000 friction 0 wobble 50 k_rot 200: insert band 1.75 mm, detect band 1.75 mm, insert|detect 1.00, shallow 0.00, median 8.3s, peak 81.3 N
+tilt 3 k 1500 friction 0 wobble 15 k_rot 50: insert band 1.67 mm, detect band 1.67 mm, insert|detect 1.00, shallow 0.02, median 8.4s, peak 106.6 N
+tilt 3 k 1500 friction 0 wobble 15 k_rot 200: insert band 1.58 mm, detect band 1.58 mm, insert|detect 1.00, shallow 0.08, median 8.3s, peak 102.4 N
+tilt 3 k 1500 friction 0.5 wobble 15 k_rot 200: insert band 1.33 mm, detect band 1.50 mm, insert|detect 0.89, shallow 0.00, median 8.3s, peak 88.8 N
+tilt 2 k 1500 friction 0 wobble 0 k_rot 50: insert band 1.25 mm, detect band 1.25 mm, insert|detect 1.00, shallow 0.00, median 8.2s, peak 63.9 N

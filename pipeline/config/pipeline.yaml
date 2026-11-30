@@ -125,11 +125,13 @@ stationary:
 
 # --------------------------------------------------------------------- insert
 # `pipeline insert --hole H`: the probe's approach to start_height_mm above the hole (ROS), then up to `attempts`
-# runs of the tilt search (rl_manip robot_session peg_search tilt-slide, libfranka) with the ROS trajectory
+# runs of the tilt search (pipeline/robot_session peg_search tilt-slide, libfranka) with the ROS trajectory
 # controller stopped, each aimed at the best belief of the hole so far; inserted: open the hand, lift lift_m.
 # Sessions created before 2026-11-21 have no insert section: they use this template's.
 insert:
-  robot_session: ../rl_manip/robot_session   # docker-compose.yml + build/peg_search (built in its container)
+  # docker-compose.yml + build/peg_search, build/gripper (built in its container). Moved here from
+  # ../rl_manip/robot_session on 2026-11-30: sessions whose config still names that use this one.
+  robot_session: pipeline/robot_session
   robot_ip: 172.16.0.2                       # FCI address, as robot_session's ROBOT
   # The robot takes one FCI client: insert stops robot.launch before peg_search (2026-11-21: peg_search connecting
   # killed franka_control) and starts it again afterwards, in the background (log in <workspace>/log/robot_launch/).
@@ -394,7 +396,7 @@ insert:
   # or down), so every descent starts low: the free-air friction lag grows with its length (2026-11-21).
 
 # pipeline extract (board_pipeline/extract.py, 2026-11-23): pull a peg out of a hole with the empty hand
-# (rl_manip robot_session peg_search extract). The fingers' README: the roof on the peg top (3-5 N) sets the grasp
+# (pipeline/robot_session peg_search extract). The fingers' README: the roof on the peg top (3-5 N) sets the grasp
 # height, then grasp(seat width, 0.02 m/s, 30-40 N); the V seats the peg in x, y and yaw. The peg is held by its
 # hole, so the hand must fit the peg: a Cartesian impedance at the peg tip, stiff in z (the grasp height), soft in
 # x, y and yaw (the fingers pull the hand onto the peg) and moderately soft in tilt (the hand lines up with the hole

@@ -614,7 +614,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "insert", help="put the held peg into a hole: probe approach, up to 5 tilt searches, release, lift",
         description="The probe's approach to a few mm above the hole (ROS), then up to --attempts runs of the tilt "
-                    "search (rl_manip robot_session peg_search tilt-slide, libfranka, the ROS controller stopped), "
+                    "search (pipeline/robot_session peg_search tilt-slide, libfranka, the ROS controller stopped), "
                     "each aimed at the best belief so far (an earlier hold or dip); inserted: open the hand and "
                     "lift; not inserted: lift with the peg. Settings: the config's insert section. DETAILS.md.")
     p.add_argument("--hole", required=True, help="e.g. hexagon_c1mm; `pipeline holes` lists them")

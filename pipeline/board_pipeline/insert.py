@@ -7,7 +7,7 @@ is decided from what the robot measures.
              arm holds there.
 2. hand over robot.launch is stopped (insert.robot_launch): the robot takes one FCI client, and peg_search
              connecting killed franka_control (2026-11-21).
-3. attempts  up to insert.attempts runs of rl_manip robot_session's `peg_search tilt-slide --yes` (libfranka,
+3. attempts  up to insert.attempts runs of pipeline/robot_session's `peg_search tilt-slide --yes` (libfranka,
              its own container):
                --plunge       attempt 1: straight down over the hole first, compliant, until it feels contact:
                               15 mm below the vision board is inserted; 3 mm or more below it the peg is in the
@@ -273,8 +273,14 @@ def next_belief(result: dict, lead: dict, s: dict, previous: dict | None, prior_
 
 
 # ---------------------------------------------------------------- docker / ROS
+LEGACY_ROBOT_SESSIONS = ("../rl_manip/robot_session",)  # session configs from before the move into pipeline/
+
+
 def robot_session_dir(cfg: Config, s: dict) -> Path:
-    path = cfg.path(s["robot_session"])
+    value = s["robot_session"]
+    if str(value).rstrip("/") in LEGACY_ROBOT_SESSIONS:
+        value = Config.template()["insert"]["robot_session"]
+    path = cfg.path(value)
     if not (path / "docker-compose.yml").exists():
         raise PipelineError(f"{path} has no docker-compose.yml (insert.robot_session in the config)")
     for program in ("peg_search", "gripper"):
@@ -306,11 +312,16 @@ def ensure_robot_container(cfg: Config, s: dict) -> str:
     name = str(s.get("robot_container") or ROBOT_CONTAINER)
     chk = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name],
                          capture_output=True, text=True)
+    session_dir = robot_session_dir(cfg, s)
     if chk.returncode == 0 and chk.stdout.strip() == "true":
-        return name
+        mounted = subprocess.run(["docker", "inspect", "-f",
+                                  '{{range .Mounts}}{{if eq .Destination "/ws"}}{{.Source}}{{end}}{{end}}', name],
+                                 capture_output=True, text=True).stdout.strip()
+        if not mounted or Path(mounted).resolve() == session_dir.resolve():
+            return name
+        print(f"{name} runs {mounted} as /ws, not {session_dir}: starting it again", flush=True)
     if chk.returncode == 0:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-    session_dir = robot_session_dir(cfg, s)
     image = str(s.get("robot_image") or ROBOT_IMAGE)
     cmd = [
         "docker", "run", "-d", "--rm", "--name", name,

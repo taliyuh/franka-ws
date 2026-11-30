@@ -52,7 +52,7 @@ ROUND_STEP_DEG = 10.0      # the round peg may turn by any angle; candidates thi
 # arm angle at 0 (the L: one turn only), the elbow is turned, smallest first, in these steps up to the maximum.
 # Turning the elbow by psi moves joint 7 by about 1.3 psi at the same hand pose (2026-11-25 sweep over the L holes),
 # but the robot's kinematic error moves the reported tip about 0.1 mm per degree of arm angle
-# (rl_manip robot_session/POSTURE_FINDINGS.md): the smallest turn that works is taken.
+# (pipeline/robot_session/POSTURE_FINDINGS.md): the smallest turn that works is taken.
 ELBOW_STEP_DEG = 5.0
 ELBOW_MAX_DEG = 45.0
 ELBOW_TOLERANCE_RAD = 0.05  # a solution this close to the asked arm angle is at it (as _solve)
