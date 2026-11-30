@@ -22,6 +22,7 @@ inserting only. Everything goes to sessions/<name>/extract/<date>_<time>/.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import datetime
 import json
 import math
@@ -236,6 +237,7 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
     if record is not None and "joint_offsets_rad" in record:
         dq = record["joint_offsets_rad"]  # the frame the release pose was measured in
     probe_argv = None
+    approach_tool = None  # the approach's tool (point, rotation: the turn it chose), for the neighbor clearance
     if here:
         if record is None:
             raise PipelineError("--here needs a release record (the arm over the released peg)")
@@ -247,6 +249,7 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
         tool, _, target, probe_argv = probe_target(session, holes, args.hole, None, approach_mm,
                                                    0.0, joint_correction=not args.no_joint_correction, mirror=mirror)
         grasp_width = tool.grasp_width_mm
+        approach_tool = tool
         data = json.loads(Path(target).read_text())
         if record is None and (data.get("source") or {}).get("T_base_board_true_frame") is None:
             dq = None  # insert's rule: offsets only with the calibrated-frame board
@@ -281,8 +284,16 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
     if e.get("min_hover_above_board_mm") is not None:
         hover_z = max(hover_z, board_z + float(e["min_hover_above_board_mm"]) / 1000.0)
     min_z = board_z - float(e["max_depth_mm"]) / 1000.0
-    clearance_tool = tool if all(hasattr(tool, a) for a in ("point", "rotation", "tip_offset")) else \
-        grasp.hole_tool(cfg, holes[args.hole], args.hole)
+    # 2026-11-27: the release path replaces `tool` with a bare tip offset; the clearance fell back to hole_tool's
+    # nominal finger orientation instead of the approach's turn (round_c0p2mm capped 13.9 mm vs 21.0 via vision).
+    has_geometry = lambda t: t is not None and all(hasattr(t, a) for a in ("point", "rotation", "tip_offset"))
+    if has_geometry(tool):
+        clearance_tool = tool
+    elif has_geometry(approach_tool):
+        # the hand's actual turn (the release yaw), in the board frame
+        clearance_tool = dataclasses.replace(approach_tool, rotation=board[:3, :3].T @ pose[:3, :3])
+    else:
+        clearance_tool = grasp.hole_tool(cfg, holes[args.hole], args.hole)
     neighbor_clear_mm = e.get("neighbor_clearance_mm", 2.5)
     min_open_width = grasp_width + 2.0 * float(e.get("min_open_margin_mm", 1.5))
     req_open_width = grasp_width + 2.0 * float(e["open_margin_mm"])

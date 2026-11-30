@@ -311,7 +311,11 @@ insert:
                        --max-descent, "0.05",
                        # the tare's limit on the torque-sensor wrench at rest (the load model's error)
                        --max-bias, "15",
-                       --max-tip-speed, "0.12"]
+                       --max-tip-speed, "0.12",
+                       # tilt-slide upright only (lead already in the hole): 2026-11-28 round_c0p03mm, the wall turned
+                       # the peg upright at 0.32-0.45 rad/s (tip 3.5-3.9 mm in) and the 0.3 rad/s default aborted both
+                       # attempts; last night's inserts peaked 0.13-0.22. --max-joint-speed 0.5 still guards each joint.
+                       --max-upright-rot-speed, "0.6"]
   # probe_board for insert: one 20 mm descent move and this settle tolerance (not 3 mm steps to 0.2 mm, ~36 s).
   probe_tolerance_m: 0.001
   probe_tolerance_rad: 0.005
@@ -344,15 +348,20 @@ insert:
   slide_lag_margin_m: 0.004
   max_shallow_attempts: 2
   corner_in: auto
-  corner_in_shapes: [triangle, rectangle, l_shape, hexagon]
-  corner_in_edge_shapes: [hexagon]
+  corner_in_shapes: [triangle, rectangle, l_shape, hexagon, round]
+  corner_in_edge_shapes: [hexagon, round]
+  # 2026-11-27 (user): the round peg starts edge-in too (its 25 mm slide over the rim wore one side of round_c0p2mm),
+  # and turns the hand to a random wrist-safe yaw on every insert / extract (grasp.choose_turn).
+  round_edge_in: true
+  round_random_turn: true
   corner_in_max_clearance_mm: null
   corner_in_min_found_holes: 0
   corner_in_near_fraction: 0.55
   corner_in_min_m: 0.0025
   corner_in_max_m: 0.0045
   corner_in_dip_cap: true
-  corner_in_attempts: 2
+  # 2026-11-28 (user): 5, as insert.attempts; at 2 the round peg (edge-in since 2026-11-27) got only 2 tilt searches.
+  corner_in_attempts: 5
   corner_in_attempts_max_clearance_mm: 0.2
   hole_overrides: {}
   # peg_search lift's force-change backstop (the torque-sensor wrench steps ~15-20 N when a move starts; 25 N stopped
@@ -399,11 +408,13 @@ extract:
   # Each finger off the peg during the descent (seat width + 2 x this). 7 mm with the v2 fingers; the v3 fingers
   # (2026-11-27) are bigger and their seat widths +3 mm: 7 mm opened 29.5 mm around the hexagon and nearly hit the peg
   # next to it. A retry after a high contact widens by 6 mm, to at most seat width + 2 x retry_max_open_margin_mm.
-  open_margin_mm: 4.5
-  retry_max_open_margin_mm: 6.0
+  # 2026-11-27 17:05 (user: open wider): 4.5 / 6.0 / 2.5 landed a finger on the peg top in 6 of 13 grasps tonight
+  # (round, L, hexagon; roof at -4..-6.5 mm instead of ~-21).
+  open_margin_mm: 6.5
+  retry_max_open_margin_mm: 9.0
   # Minimum 2D clearance (mm) between opened v3 fingers and any other-shape hole on the board (caps open_width and
   # retry widening on tight holes such as l_shape_c0p2mm next to rectangle_c0p2mm). null/0: off.
-  neighbor_clearance_mm: 2.5
+  neighbor_clearance_mm: 1.5
   min_open_margin_mm: 1.5
   # N/m x y z, Nm/rad roll pitch yaw (base axes, at the tip). descent_stiffness until the roof is on the peg (robot
   # 2026-11-23: soft from the start, the empty hand drifted 6 mm and 0.8 deg in free air in 2 s: the model's ~2 N
@@ -477,6 +488,12 @@ campaign:
   rehome_gripper_each_round: true
   rehome_lift_m: 0.06
   shapes: [round, hexagon, triangle, rectangle, l_shape]
+  # Rotate the row order each round: round 1 starts every row with shapes[0], round 2 with shapes[1], ... (2026-11-27).
+  # Stored in state.yaml at `campaign start`.
+  rotate_shapes: true
+  # Extract from holes of these clearances at the vision hole, not the release pose (pegs move in loose holes after
+  # the release; 2026-11-27: release aim 0 of 2 from c3mm, vision 2 of 2).
+  extract_vision_clearances: [c3mm, c1mm]
   clearances: [c3mm, c1mm, c0p2mm]
   start_clearance: c0p2mm
   park_clearance: c3mm

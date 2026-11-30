@@ -36,7 +36,7 @@ import yaml
 from scipy.spatial.transform import Rotation
 
 from board_pipeline import panda
-from board_pipeline.config import PipelineError, load_yaml
+from board_pipeline.config import Config, PipelineError, load_yaml
 
 DEFAULT_GRASPS = "pipeline/config/grasps.yaml"
 FLIP = np.diag([1.0, -1.0, -1.0])  # Rx(180 deg): the TCP looks down the peg
@@ -277,6 +277,15 @@ def choose_turn(cfg, hole: dict, name: str, board: np.ndarray,
         raise PipelineError(f"no IK solution over {name} for any turn of the {hole['shape']} peg")
     safe = [(tool, q) for tool, q in solved if wrist_margin(q[6]) >= WRIST_MARGIN_RAD and at_arm_angle(q, 0.0)]
     if safe:
+        insert_s = cfg.data.get("insert") or Config.template()["insert"]  # as insert.settings
+        if hole.get("shape") == "round" and insert_s.get("round_random_turn", False):
+            # 2026-11-27: every round insert / extract used the same hand yaw (60.3 deg), so the grasp's and the
+            # pull's side loads always met the same side of the hole; any turn fits the round peg: pick a random
+            # one of the wrist-safe ones (insert.round_random_turn).
+            tool, q = safe[int(np.random.default_rng().integers(len(safe)))]
+            print(f"round peg: random hand turn {math.degrees(tool.turn):+.0f} deg "
+                  f"of {len(safe)} wrist-safe turns (insert.round_random_turn)")
+            return replace(tool, joints=q), candidates
         tool, q = min(safe, key=lambda c: abs(c[1][6] - reference))
         return replace(tool, joints=q), candidates
     best0 = max(solved, key=lambda c: wrist_margin(c[1][6]))

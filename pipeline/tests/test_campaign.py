@@ -345,3 +345,36 @@ def test_insert_args_pass_corner_in():
     args = campaign._insert_args(SimpleNamespace(corner_in="on"), "rectangle_c0p2mm")
     assert args.corner_in == "on"
     assert campaign._insert_args(SimpleNamespace(), "rectangle_c0p2mm").corner_in is None
+
+
+def test_rotate_shapes_order():
+    from board_pipeline import campaign
+    state = {"shapes": ["a", "b", "c"], "clearances": ["c3", "c0"], "rounds": 3, "rotate_shapes": True,
+             "round": 1, "shape_index": 0, "step": 0}
+    plan = campaign._plan(state)
+    assert [h for _, _, h in plan[:6]] == ["a_c3", "b_c3", "c_c3", "a_c0", "b_c0", "c_c0"]
+    assert [h for _, _, h in plan[6:9]] == ["b_c3", "c_c3", "a_c3"]
+    assert [h for _, _, h in plan[12:15]] == ["c_c3", "a_c3", "b_c3"]
+    for r in (1, 2, 3):
+        for s in state["shapes"]:
+            assert campaign.shape_at(state, r, campaign.index_of(state, r, s)) == s
+    state["rotate_shapes"] = False
+    assert [h for _, _, h in campaign._plan(state)[6:9]] == ["a_c3", "b_c3", "c_c3"]
+
+
+def test_tries_counts_lines_and_migrates_header(tmp_path, monkeypatch):
+    """tries: each plunge and tilt-search line (an aborted line counts once); old results.csv get the new column."""
+    from board_pipeline import campaign as c
+    summary = {"attempts": [
+        {"attempt": 0, "method": "touch", "ok": True, "stage": "done"},
+        {"attempt": 1, "ok": True, "stage": "done", "outcomes": ["jammed", "jammed", "inserted"]}]}
+    assert c.tries(summary) == 3 and c._attempts(summary) == 1
+    aborted = {"attempts": [{"attempt": 1, "ok": False, "stage": "run", "outcomes": []},
+                            {"attempt": 2, "ok": False, "stage": "run", "outcomes": ["jammed"]}]}
+    assert c.tries(aborted) == 3
+    assert c.tries({"attempts": [{"attempt": 0, "method": "plunge", "ok": True, "stage": "done"}]}) == 1
+    monkeypatch.setattr(c, "_dir", lambda session: tmp_path)
+    (tmp_path / "results.csv").write_text(",".join(c.RESULT_FIELDS[:-1]) + "\n" + "t,1,round,round_c3mm,insert,1,plunge,1,0,25,r1,\n")
+    c.log_result(None, {"time": "t2", "round": 2, "shape": "round", "tries": 2})
+    rows = list(__import__("csv").DictReader((tmp_path / "results.csv").open()))
+    assert [r["tries"] for r in rows] == ["", "2"] and rows[0]["run"] == "r1"

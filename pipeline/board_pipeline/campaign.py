@@ -38,8 +38,10 @@ from board_pipeline import extract, holefit, insert
 from board_pipeline.config import Config, PipelineError, load_yaml
 
 EXTRACT_FOUND_FILE = "extract_found_holes.yaml"
+# tries (2026-11-28, user): every physical try at the hole: each plunge and each tilt-search line (a line aborted
+# mid-way counts); board touches and probes do not. attempts / retries stay as before (a tilt search = 1).
 RESULT_FIELDS = ["time", "round", "shape", "hole", "role", "ok", "method_succeeded",
-                 "attempts", "retries", "duration_s", "run", "note"]
+                 "attempts", "retries", "duration_s", "run", "note", "tries"]
 ATTEMPT_FIELDS = ["time", "round", "shape", "hole", "role", "run", "attempt_index",
                   "method", "ok", "inserted", "stage", "plunge", "outcomes", "error"]
 
@@ -70,6 +72,15 @@ def log_result(session, row: dict) -> None:
     path = _dir(session) / "results.csv"
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists()
+    if not new:
+        with path.open(newline="") as f:
+            reader = csv.DictReader(f)
+            old_fields, old_rows = reader.fieldnames or [], list(reader)
+        if old_fields != RESULT_FIELDS:  # a file from before a new column: rewrite it with the new header
+            with path.open("w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=RESULT_FIELDS, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows({k: r.get(k) or "" for k in RESULT_FIELDS} for r in old_rows)
     with path.open("a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=RESULT_FIELDS)
         if new:
@@ -88,6 +99,24 @@ def _method_succeeded(summary: dict, inserted: bool) -> str:
         if entry.get("inserted"):
             return _attempt_method(entry)
     return "tilt"
+
+
+def tries(summary: dict) -> int:
+    """Physical tries at the hole: each plunge, each tilt-search line (its outcome), plus a line a run aborted
+    mid-way (stage "run" without ok: the robot was on it). Board touches (method "touch") are not tries."""
+    n = 0
+    for a in (summary or {}).get("attempts") or []:
+        method = a.get("method")
+        if method == "touch":
+            continue
+        if method in ("plunge", "peck"):
+            n += int(a.get("tried") or 1)
+            continue
+        outcomes = a.get("outcomes") or []
+        n += len(outcomes)
+        if not a.get("ok") and a.get("stage") == "run" and not (outcomes and outcomes[-1] == "inserted"):
+            n += 1
+    return n
 
 
 def _retries(summary: dict) -> int:
@@ -182,6 +211,21 @@ def note_extracted(session, hole: str) -> None:
             print(f"campaign: the {shape} peg is in the hand now")
 
 
+def shape_at(state: dict, round_num: int, index: int) -> str:
+    """The shape at position index of a row in round round_num. campaign.rotate_shapes (stored in the state at start):
+    round 1 starts every row with shapes[0], round 2 with shapes[1], and so on (2026-11-27, user)."""
+    n = len(state["shapes"])
+    offset = (round_num - 1) % n if state.get("rotate_shapes") else 0
+    return state["shapes"][(index + offset) % n]
+
+
+def index_of(state: dict, round_num: int, shape: str) -> int:
+    """shape_at's inverse: the row position of shape in round round_num."""
+    n = len(state["shapes"])
+    offset = (round_num - 1) % n if state.get("rotate_shapes") else 0
+    return (state["shapes"].index(shape) - offset) % n
+
+
 def new_state(holes: dict, c: dict, iterations: int, shapes: list[str]) -> dict:
     clearances = list(c["clearances"])
     for shape in shapes:
@@ -190,6 +234,7 @@ def new_state(holes: dict, c: dict, iterations: int, shapes: list[str]) -> dict:
                 raise PipelineError(f"no hole {shape}_{clearance} in holes.yaml")
     return {"created": datetime.datetime.now().isoformat(timespec="seconds"), "rounds": iterations,
             "shapes": shapes, "clearances": clearances, "park_clearance": c["park_clearance"],
+            "rotate_shapes": bool(c.get("rotate_shapes", False)),
             "round": 1, "shape_index": 0, "step": 0, "found_reset_round": 1,
             "over": None, "pending": None, "blocked": {},
             "pegs": {shape: {"at": f"{shape}_{c['start_clearance']}", "record": None} for shape in shapes}}
@@ -221,7 +266,7 @@ def _plan(state: dict) -> list[tuple[int, str, str]]:
     out = []
     r, i, k = state["round"], state["shape_index"], state["step"]
     while r <= state["rounds"]:
-        shape = state["shapes"][i]
+        shape = shape_at(state, r, i)
         out.append((r, shape, f"{shape}_{state['clearances'][k]}"))
         i += 1
         if i == len(state["shapes"]):
@@ -321,7 +366,7 @@ def _insert(session, args, probe_target, state, shape, hole, role) -> dict:
     log_result(session, {"time": datetime.datetime.now().isoformat(timespec="seconds"), "round": state["round"],
                          "shape": shape, "hole": hole, "role": role, "ok": int(bool(outcome["inserted"])),
                          "method_succeeded": _method_succeeded(summary, bool(outcome["inserted"])),
-                         "attempts": _attempts(summary), "retries": _retries(summary),
+                         "attempts": _attempts(summary), "retries": _retries(summary), "tries": tries(summary),
                          "duration_s": f"{time.monotonic() - started:.0f}",
                          "run": run_name, "note": stopped})
     return outcome
@@ -331,6 +376,11 @@ def _extract(session, args, probe_target, state, shape) -> dict:
     cfg, s = session.cfg, insert.settings(session.cfg)
     peg = state["pegs"][shape]
     hole, record = peg["at"], peg.get("record")
+    if record is not None and any(hole.endswith("_" + c) for c in (settings(cfg).get("extract_vision_clearances") or ())):
+        # 2026-11-27: pegs released into loose holes move after the release; the release-pose aim put a finger on the
+        # peg top (0 of 2 from c3mm), the vision hole worked (2 of 2).
+        print(f"campaign: extracting from {hole} at the vision hole (campaign.extract_vision_clearances)")
+        record = None
     here = record is not None and state.get("over") == hole and not insert.launch_running(cfg, s)
     libfranka_travel = s.get("travel", "libfranka") == "libfranka"
     if not here and not libfranka_travel:
@@ -402,7 +452,7 @@ def cmd_run(session, args, probe_target) -> None:
                 if args.max_inserts and done >= args.max_inserts:
                     print(f"\ncampaign: stopping after {done} insert(s) (--max-inserts); `pipeline campaign run` goes on")
                     return
-                shape = state["shapes"][state["shape_index"]]
+                shape = shape_at(state, state["round"], state["shape_index"])
                 hole = f"{shape}_{state['clearances'][state['step']]}"
                 holding = [sh for sh, peg in state["pegs"].items() if peg["at"] == "hand"]
                 if hole in (c.get("skip_holes") or ()):
@@ -497,7 +547,7 @@ def cmd_peg(session, args) -> None:
     state["over"] = None
     if args.step:
         r, shape, clearance = args.step
-        state["round"], state["shape_index"], state["step"] = int(r), state["shapes"].index(shape), \
+        state["round"], state["shape_index"], state["step"] = int(r), index_of(state, int(r), shape), \
             state["clearances"].index(clearance)
     save_state(session, state)
     print(f"campaign: the {args.shape} peg is at {args.at}"

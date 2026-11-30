@@ -737,7 +737,10 @@ def corner_in_plan(lead: dict, s: dict, clearance_mm: float, found_holes: int, s
     max_clr = s.get("corner_in_max_clearance_mm")
     max_clr = math.inf if max_clr is None else float(max_clr)
     kind = lead_kind(lead)
-    edge_ok = shape is not None and shape != "round" and shape in (s.get("corner_in_edge_shapes") or [])
+    # the round peg: edge-in only with insert.round_edge_in (2026-11-27: its long slide over the rim of round_c0p2mm
+    # dropped the lead on the same side of the hole in 17 of 20 inserts, wearing it)
+    edge_ok = shape is not None and shape in (s.get("corner_in_edge_shapes") or []) and \
+        (shape != "round" or bool(s.get("round_edge_in", False)))
     if clearance_mm > max_clr or "near_m" not in lead or not (kind == "corner" or (kind == "flat" and edge_ok)):
         return None, None
     what = "corner-in" if kind == "corner" else "edge-in"
