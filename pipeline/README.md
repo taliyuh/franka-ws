@@ -15,11 +15,12 @@ After every reboot of the PC or the robot:
    sudo chrt -f -p 95 $(pgrep 'napi/eno1')
    ```
 3. **Desk**: joints unlocked, FCI active, end effector = Franka Hand.
-4. **Container and launches** (each launch in its own terminal):
+4. **Container and camera launch.** Every command that moves the arm starts robot.launch itself
+   (`insert.robot_launch`, in the background, log in `log/robot_launch/`) when none answers; `grasp` and
+   `release` drive the hand with libfranka and need no launch.
    ```bash
    docker compose -f docker/compose.yaml up -d
    docker exec -it franka_ros bash
-   roslaunch panda_calibration robot.launch robot_ip:=172.16.0.2
    roslaunch panda_calibration azure_4k.launch
    ```
 5. `NE_T_EE` is the identity and the camera load is entered:
@@ -92,7 +93,7 @@ Everything goes to `sessions/<name>/`: `calibration.json`, `board_pose.json`
 | `O_T_EE ... differs ... by 42.34 mm` | reset `NE_T_EE` (DETAILS.md) |
 | `grasp failed` | `release` first, seat the peg in the V |
 | `container 'franka_ros' is not running` | `docker compose -f docker/compose.yaml up -d` |
-| `no controller_manager answered` | start `robot.launch` |
+| `no controller_manager answered` | robot.launch runs but does not answer: see `log/robot_launch/`, check FCI in Desk |
 | `seed fit failed` | move the arm until the camera sees the board, then `locate --here` |
 
 Recover from a reflex (in the container):

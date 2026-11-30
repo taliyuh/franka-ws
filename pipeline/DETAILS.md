@@ -182,7 +182,7 @@ origin is the centre of its bottom face, and the top surface is at z = 25 mm.
 `rectangle` or `l_shape` (the shapes in `config/grasps.yaml`); `--hole round`
 or `--hole round_c1mm` (a hole means its peg) work too. Hold the peg in
 the V-block, then run it. The hand closes until the fingers clamp the peg
-(`grasp_peg --until-contact`). It accepts any width up to the peg's width in
+(robot_session's libfranka `gripper close`, as insert and extract; no robot.launch needed). It accepts any width up to the peg's width in
 `config/grasps.yaml` plus 1 mm, because pegs sit deeper in the printed V than
 the CAD says and the finger reading drifts. It prints the width it ended at.
 Fingers that close on nothing (below 0.5 mm) count as a failed grasp. The hand
@@ -233,7 +233,7 @@ For each hole:
 1. **Peg.** Before the first hole, and whenever the shape changes, it asks for
    the peg. Press Enter if the peg is already in the fingers. Press `g` to swap
    it: the hand opens, you put the peg in the V, and the hand closes until it
-   clamps (`grasp_peg --until-contact`).
+   clamps (as `pipeline grasp`).
 2. **Probe.** The usual `probe`, recording as it goes. Enter approves the
    approach, then the tip goes down in 3 mm steps. It stops when it reaches the
    board surface, or when you press Enter. With `--height MM` it stops that
@@ -763,7 +763,7 @@ edit that copy; to change future sessions, edit the template.
 | `tests/test_insert.py` | offline tests of insert's lines and belief (`python3 -m pytest tests`; `PEG_SEARCH_BIN=` also dry-runs peg_search) |
 | `board_pipeline/diagnose.py` | `pipeline diag`: the six error-source tests, their planning and analysis |
 | `ros_nodes/touch_hole.py` | hand-guided touch of one hole (runs in the container), for `diag` 3-6 |
-| `src/panda_calibration/panda_calibration/gripper.py` | `grasp_peg`, `release_peg`: gripper action clients behind `pipeline grasp` / `release` (run in the container) |
+| `src/panda_calibration/panda_calibration/gripper.py` | `grasp_peg`, `release_peg`: franka_gripper action clients (need robot.launch with `load_gripper:=true`); `pipeline grasp` / `release` use robot_session's libfranka `gripper` instead |
 | `config/` | settings template, hole and grasp tables, look pose, prior hand-eye, calibration poses |
 
 ## Troubleshooting (all known messages)

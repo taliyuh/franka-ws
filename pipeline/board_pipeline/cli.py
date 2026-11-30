@@ -237,8 +237,9 @@ def cmd_probe(cfg: Config, args) -> None:
     if args.command == "check":
         argv.append("--dry-run")
     elif args.command == "tip":
-        # Only reads the robot state: no controller needed, so no readiness check.
+        # Only reads the robot state: no controller needed, so no readiness check (robot.launch is).
         argv += ["--where", "--watch"] if args.watch else ["--where"]
+        ros.ensure_launch(session.cfg)
     else:
         ros.check_robot_ready(session.cfg)
         print("Enter approves the approach, Enter during the descent stops it, "
@@ -318,24 +319,48 @@ def cmd_grasp(cfg: Config, args) -> None:
                             "(round, hexagon, triangle, rectangle or l_shape)")
     holes = _holes(cfg)
     shape = holes[name]["shape"] if name in holes else name  # a hole name means its peg
+    close_on_peg(cfg, shape, args.force, args.epsilon)
+
+
+# The hand through robot_session's libfranka `gripper` program, as insert and extract: no robot.launch needed (the
+# launch the pipeline starts has load_gripper:=false, so franka_gripper's actions are not there).
+CLOSE_TO_MM = 0.5      # close until contact: the target below any peg
+WIDTH_MARGIN_MM = 1.0  # pegs sit deeper in the printed V than the CAD width says
+EMPTY_HAND_MM = 0.5    # fingers closer than this have nothing between them
+
+
+def close_on_peg(cfg: Config, shape: str, force: float = 20.0, epsilon_mm: float | None = None) -> float:
+    """Close the hand on the peg of this shape; the finger width, mm. epsilon_mm None: close until the fingers clamp
+    and accept anything up to the CAD width + 1 mm; else the width must be within CAD +- epsilon_mm."""
     width = grasp.grasp_width_mm(cfg, shape)
-    if args.epsilon is not None:
-        print(f"closing the hand on the {shape} peg: width {width:.2f} mm "
-              f"+-{args.epsilon:g} mm, force {args.force:g} N")
-        ros.rosrun(cfg, "panda_calibration", "grasp_peg", "--width", f"{width / 1000.0:.6f}",
-                   "--epsilon", args.epsilon / 1000.0, "--force", args.force)
-        return
-    # Pegs sit deeper in the printed V than the CAD width says, and the finger reading
-    # drifts: close until the fingers clamp and accept anything up to the CAD width + 1 mm.
-    print(f"closing the hand on the {shape} peg until it clamps (accepted up to {width + 1.0:.2f} mm, "
-          f"CAD {width:.2f} mm), force {args.force:g} N")
-    ros.rosrun(cfg, "panda_calibration", "grasp_peg", "--width", f"{width / 1000.0:.6f}",
-               "--until-contact", "--force", args.force)
+    if epsilon_mm is None:
+        low, high, target = EMPTY_HAND_MM, width + WIDTH_MARGIN_MM, CLOSE_TO_MM
+        print(f"closing the hand on the {shape} peg until it clamps (accepted up to {high:.2f} mm, "
+              f"CAD {width:.2f} mm), force {force:g} N")
+    else:
+        low, high, target = width - epsilon_mm, width + epsilon_mm, width
+        print(f"closing the hand on the {shape} peg: width {width:.2f} mm +-{epsilon_mm:g} mm, force {force:g} N")
+    code, text = insert.hand(cfg, insert.settings(cfg), "close", f"{force:g}", f"{target / 1000.0:.6f}")
+    got = insert.hand_width_mm(text)
+    if code != 0 or got is None:
+        raise PipelineError(f"grasp failed ({text.splitlines()[-1] if text else 'no output'}); "
+                            "is the peg seated in the V-block?")
+    if not low < got <= high:
+        raise PipelineError(f"the fingers stopped at {got:.2f} mm, outside {low:.2f} to {high:.2f} mm; "
+                            "`pipeline release` and seat the peg in the V-block")
+    print(f"grasped at {got:.2f} mm; the hand keeps squeezing with {force:g} N")
+    return got
+
+
+def open_hand(cfg: Config, width_mm: float) -> None:
+    code, text = insert.hand(cfg, insert.settings(cfg), "open", f"{width_mm / 1000.0:.6f}")
+    if code != 0:
+        raise PipelineError(f"opening the hand failed ({text.splitlines()[-1] if text else 'no output'})")
 
 
 def cmd_release(cfg: Config, args) -> None:
     print(f"opening the hand to {args.width:g} mm")
-    ros.rosrun(cfg, "panda_calibration", "release_peg", "--width", args.width / 1000.0)
+    open_hand(cfg, args.width)
 
 
 def cmd_repeatability(cfg: Config, args) -> None:
@@ -349,7 +374,9 @@ def cmd_repeatability(cfg: Config, args) -> None:
         if out is None or not (out / "run.yaml").exists():
             raise PipelineError(f"no run to resume: {out or 'repeatability/ has no run.yaml'}")
         print(f"resuming {out}")
-        argv = ["--resume", ros.container_path(cfg, out)] + (["--no-grasp"] if args.no_grasp else [])
+        # the hand step is the pipeline's (libfranka), not measure_repeatability's (franka_gripper)
+        argv = ["--resume", ros.container_path(cfg, out), "--no-grasp"]
+        shape = (load_yaml(out / "run.yaml").get("tool") or {}).get("shape", args.shape)
     else:
         holes = _holes(cfg)
         name = next((n for n, hole in holes.items() if hole["shape"] == args.shape), None)
@@ -364,9 +391,10 @@ def cmd_repeatability(cfg: Config, args) -> None:
         argv = ["--out", ros.container_path(cfg, out), "--tip-offset", *(f"{v:.6f}" for v in tool.tip_offset),
                 "--tip-source", tip_source.split(";")[0], "--shape", tool.shape,
                 "--speed-scale", args.speed_scale, "--dwell", args.dwell]
-        if not args.no_grasp:
-            argv += ["--grasp-width", tool.grasp_width_mm / 1000.0]
+        shape = tool.shape
     argv += ["--distances", *args.distances, "--repeats", args.repeats]
+    if not args.no_grasp:
+        _hand_peg(cfg, shape, None)
     ros.check_robot_ready(cfg)
     try:
         ros.rosrun(cfg, "panda_calibration", "measure_repeatability", *argv, interactive=True)
@@ -411,7 +439,6 @@ def _correction_mm(target: Path, tool, height_mm: float):
 
 def _hand_peg(cfg: Config, shape: str, held: str | None) -> None:
     """Get the peg of this shape into the fingers; PipelineError when the operator stops."""
-    width = grasp.grasp_width_mm(cfg, shape)
     print(f"\nthe next holes need the {shape} peg" + (f"; the hand holds the {held} peg" if held else ""))
     while True:
         answer = input(f"Enter = the {shape} peg is in the fingers, g = put it in now (opens the hand, "
@@ -426,9 +453,9 @@ def _hand_peg(cfg: Config, shape: str, held: str | None) -> None:
         try:
             input("Hold the peg that is in the fingers, if any: it drops when the hand opens. "
                   "Enter = open the hand > ")
-            ros.rosrun(cfg, "panda_calibration", "release_peg", "--width", RELEASE_WIDTH_MM / 1000.0)
+            open_hand(cfg, RELEASE_WIDTH_MM)
             input(f"Put the {shape} peg in the V-block fingers and hold it there. Enter = close the hand > ")
-            ros.rosrun(cfg, "panda_calibration", "grasp_peg", "--width", f"{width / 1000.0:.6f}", "--until-contact")
+            close_on_peg(cfg, shape)
             return
         except PipelineError as error:
             print(f"  {error}. g = try again, Enter = the peg is held anyway")

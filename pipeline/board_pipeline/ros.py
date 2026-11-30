@@ -176,9 +176,25 @@ def controller_states(cfg: Config) -> dict:
             if isinstance(entry, dict) and "name" in entry}
 
 
-def check_robot_ready(cfg: Config) -> None:
-    """Refuse to start a motion step the robot launch cannot execute."""
+def ensure_launch(cfg: Config) -> dict:
+    """Start robot.launch (insert.robot_launch, in the background) when no controller_manager answers, as insert and
+    extract do; the controller states afterwards. Older commands (probe, accuracy, repeatability, diag, calibrate)
+    needed a robot.launch started by hand."""
     states = controller_states(cfg)
+    if states:
+        return states
+    from board_pipeline import insert  # insert imports ros
+    s = insert.settings(cfg)
+    if insert.launch_running(cfg, s):
+        return states  # started, but no controller_manager answers: check_robot_ready says so
+    print("no robot.launch answering; starting it (insert.robot_launch)", flush=True)
+    insert.start_launch(cfg, s)
+    return controller_states(cfg)
+
+
+def check_robot_ready(cfg: Config) -> None:
+    """Refuse to start a motion step the robot launch cannot execute (starting robot.launch first if none runs)."""
+    states = ensure_launch(cfg)
     if not states:
         raise PipelineError("no controller_manager answered; is the robot launch running in the "
                             "container (roslaunch panda_calibration robot.launch robot_ip:=...)?")

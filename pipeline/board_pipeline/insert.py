@@ -42,6 +42,7 @@ import datetime
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -558,6 +559,31 @@ def release_width_mm(s: dict, tool=None, holes: dict | None = None, hole_name: s
                   f"({clear_mm:.1f} mm clear of {capped_by})")
         width = capped
     return width
+
+
+def hand(cfg: Config, s: dict, *argv) -> tuple[int, str]:
+    """robot_session's libfranka `gripper` program (no ROS, no robot.launch: the hand has its own connection);
+    (exit code, its output). argv after the robot IP, e.g. ("open", "0.03") or ("close", "20", "0.0005")."""
+    robot_session_dir(cfg, s)
+    argv = [str(s["robot_ip"]), *map(str, argv)]
+    print("  $ gripper " + shlex.join(argv[1:]), flush=True)
+    if s.get("persistent_container", True):
+        command, env = ["docker", "exec", "-i", ensure_robot_container(cfg, s), "./build/gripper", *argv], None
+    else:
+        env = dict(os.environ, UID=str(os.getuid()), GID=str(os.getgid()), ROBOT=str(s["robot_ip"]), LOAD="")
+        command = ["docker", "compose", "-f", str(robot_session_dir(cfg, s) / "docker-compose.yml"), "run",
+                   "--rm", "-T", "robot", "./build/gripper", *argv]
+    done = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    text = (done.stdout + done.stderr).strip()
+    if text:
+        print("  " + text.replace("\n", "\n  "), flush=True)
+    return done.returncode, text
+
+
+def hand_width_mm(text: str) -> float | None:
+    """The finger width the gripper program printed ("width 12.3 mm (max ...)"), mm."""
+    match = re.search(r"width ([-0-9.eE+]+) mm", text)
+    return float(match.group(1)) if match else None
 
 
 def open_hand(cfg: Config, s: dict, run_dir: Path, width_mm: float | None = None) -> bool:
