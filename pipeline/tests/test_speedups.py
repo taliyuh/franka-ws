@@ -34,7 +34,7 @@ def test_pipeline_yaml_speedup_defaults():
     assert s["peck_insert_depth_m"] == pytest.approx(0.010)
     assert s["centre_after_insert"] is True  # item 4 intentionally kept
     assert e["hover_mm"] == pytest.approx(6.0)
-    assert e["open_margin_mm"] == pytest.approx(4.5)
+    assert e["open_margin_mm"] == pytest.approx(6.5)
     assert e["speed_mm_s"] == pytest.approx(5.0)
     assert e["pull_speed_mm_s"] == pytest.approx(6.0)
     assert e["pull_stiffness"] == [150, 150, 4000, 70, 70, 2]
@@ -212,7 +212,7 @@ def test_extract_widens_open_width_on_high_grasp_failure(tmp_path, monkeypatch):
     import json
 
     cfg = Config.template()
-    assert cfg["extract"]["open_margin_mm"] == pytest.approx(4.5)
+    assert cfg["extract"]["open_margin_mm"] == pytest.approx(6.5)
     session_dir = tmp_path / "session"
     session_dir.mkdir()
     session = SimpleNamespace(name="test", path=session_dir, cfg=cfg)
@@ -264,8 +264,8 @@ def test_extract_widens_open_width_on_high_grasp_failure(tmp_path, monkeypatch):
     outcome = extract.run(session, args, None, record=record, here=True, restart_launch=False)
     assert outcome["ok"] is True
     assert outcome["attempts"] == 3
-    # rectangle grasp_width_mm = 15.660; open_margin 4.5 mm -> 24.660 mm, retry 1 -> +6 mm, capped at
-    # retry_max_open_margin 6 mm -> 27.660 mm
-    assert open_widths_m[0] == pytest.approx(0.02466, abs=1e-5)
-    assert open_widths_m[1] == pytest.approx(0.02766, abs=1e-5)
-    assert open_widths_m[2] == pytest.approx(0.02766, abs=1e-5)
+    # rectangle grasp_width_mm = 15.660; open_margin 6.5 mm -> 28.660 mm, retry 1 -> +6 mm, capped at
+    # retry_max_open_margin 9 mm -> 33.660 mm
+    assert open_widths_m[0] == pytest.approx(0.02866, abs=1e-5)
+    assert open_widths_m[1] == pytest.approx(0.03366, abs=1e-5)
+    assert open_widths_m[2] == pytest.approx(0.03366, abs=1e-5)

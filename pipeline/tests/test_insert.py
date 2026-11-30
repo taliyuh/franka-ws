@@ -763,17 +763,14 @@ def test_tilt_inserted_wall_touches_are_downweighted(tmp_path, monkeypatch):
     assert entry["sigma_m"] >= 0.0008
 
 
-def test_corner_in_default_every_shape_but_round_every_clearance():
+def test_corner_in_default_every_shape_every_clearance():
     s = Config.template()["insert"]
     assert s["corner_in"] == "auto" and s["corner_in_min_found_holes"] == 0
     assert s["corner_in_max_clearance_mm"] is None
     for hole in TABLE:
         shape, clr = HOLES[hole]["shape"], float(HOLES[hole]["clearance_mm"])
         for lead in TABLE[hole]["leads"]:
-            depth = insert.corner_in_depth(lead, s, clr, 0, shape=shape)
-            if shape == "round":
-                assert depth is None, hole
-                continue
+            depth = insert.corner_in_depth(lead, s, clr, 0, shape=shape)  # round: edge-in (insert.round_edge_in)
             assert depth is not None and 0.0 < depth <= lead["near_m"] + lead["along_m"][0] + 1e-12, hole
     # the robot-tested tight depths are unchanged by the dip cap
     assert insert.corner_in_depth(lead_of("triangle_c0p2mm"), s, 0.2, 0, shape="triangle") == \
@@ -808,11 +805,13 @@ def test_corner_in_modes_and_gates():
     assert depth is None and note.startswith("edge-in: not by default")
     depth, note = insert.corner_in_plan(hexa, s, 0.03, 0, shape="hexagon", mode="on")
     assert depth == pytest.approx(0.0045) and note.startswith("edge-in: starting lead 4.50 mm")
-    # never round, never a flat lead without its shape
+    # never a flat lead without its shape; round only with insert.round_edge_in and round in corner_in_edge_shapes
     s = Config.template()["insert"]
     assert insert.corner_in_depth(hexa, s, 0.03, 5, shape=None, mode="on") is None
-    assert insert.corner_in_depth(lead_of("round_c0p03mm"), s, 0.03, 5, shape="round", mode="on") is None
-    assert insert.corner_in_depth(lead_of("round_c0p03mm"), {**s, "corner_in_edge_shapes": ["round"]}, 0.03, 5,
+    rnd = lead_of("round_c0p03mm")
+    assert insert.corner_in_depth(rnd, s, 0.03, 5, shape="round", mode="on") is not None
+    assert insert.corner_in_depth(rnd, {**s, "round_edge_in": False}, 0.03, 5, shape="round", mode="on") is None
+    assert insert.corner_in_depth(rnd, {**s, "corner_in_edge_shapes": ["hexagon"]}, 0.03, 5,
                                   shape="round", mode="on") is None
     # off: never, even with a hole override's start_in_hole_m
     assert insert.corner_in_depth(tri, s, 0.03, 5, shape="triangle", mode="off") is None

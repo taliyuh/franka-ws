@@ -171,7 +171,8 @@ def test_a_failed_insert_parks_the_peg_and_the_next_hole_takes_it_from_there(set
     campaign.cmd_run(session, SimpleNamespace(dry_run=False, max_inserts=None), None)
     i = robot.calls.index(("insert", "round_c1mm"))
     assert robot.calls[i + 1] == ("insert", "round_c3mm")          # parked
-    assert robot.calls[i + 2] == ("extract", "round_c3mm", True)   # taken from there
+    # taken from there, at the vision hole: c3mm is in campaign.extract_vision_clearances
+    assert robot.calls[i + 2] == ("extract", "round_c3mm", False)
     assert robot.calls[i + 3] == ("insert", "round_c0p2mm")
     assert campaign.load_state(session)["pegs"]["round"]["at"] == "round_c0p2mm"
     park_idx = [idx for idx, a in enumerate(robot.insert_args) if a.no_centre]
