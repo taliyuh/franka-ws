@@ -534,7 +534,7 @@ found hole).
 
 peg_search's tip comes from the pipeline's held peg (`--peg-axis-x/-y`, `--peg-tip-z` = TCP 103.4 mm
 + the tip offset), so the believed hole and the search use the probe's tip. Its build must be current:
-`cd pipeline/robot_session && docker compose run --rm robot bash -c 'cmake -S controller -B build && cmake --build build -j'`.
+`cd pipeline/robot_session && docker compose run --rm --user "$(id -u):$(id -g)" robot bash -c 'cmake -S controller -B build && cmake --build build -j'`.
 
 ### `extract`
 

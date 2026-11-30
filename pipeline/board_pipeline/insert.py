@@ -286,7 +286,7 @@ def robot_session_dir(cfg: Config, s: dict) -> Path:
     for program in ("peg_search", "gripper"):
         if not (path / "build" / program).exists():
             raise PipelineError(f"{path / 'build' / program} is missing; build it in its container:\n"
-                                f"  cd {path} && docker compose run --rm robot bash -c "
+                                f"  cd {path} && docker compose run --rm --user \"$(id -u):$(id -g)\" robot bash -c "
                                 "'cmake -S controller -B build && cmake --build build -j'")
     return path
 

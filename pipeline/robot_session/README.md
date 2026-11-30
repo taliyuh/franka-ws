@@ -6,8 +6,8 @@ trajectories, the log analyser, and the simulation results they come from.
 Moved into franka-ws (`pipeline/robot_session`, the pipeline's `insert.robot_session`) from
 `rl_manip/robot_session` on 2026-11-30: the source, Docker setup, scripts and notes. `policies/`,
 `trajectories/` and `logs/` stayed in `~/rl_manip/robot_session` (data, not used by the pipeline); copy
-or link them here to run the README's manual sessions. Build: `docker compose run --rm robot bash -c
-'cmake -S controller -B build && cmake --build build -j'`.
+or link them here to run the README's manual sessions. Build (`--user`: the compose file's UID default is 1000):
+`docker compose run --rm --user "$(id -u):$(id -g)" robot bash -c 'cmake -S controller -B build && cmake --build build -j'`.
 
 | path | what |
 |---|---|
