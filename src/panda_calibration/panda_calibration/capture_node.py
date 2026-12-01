@@ -278,7 +278,9 @@ def run(session: CaptureSession, chain, poses, args) -> int:
     detections = []
     failures = []
 
-    sequence = [('ready', PANDA_READY)] + [(str(i), p) for i, p in enumerate(poses)]
+    sequence = ([] if getattr(args, 'no_ready', False) else [('ready', PANDA_READY)]) + [
+        (str(i), p) for i, p in enumerate(poses)
+    ]
     for label, target in sequence:
         rospy.loginfo(f'--> pose {label}')
         ok, settle_error, message = driver.move_to(target, args.speed_scale)
@@ -447,6 +449,8 @@ def main(argv=None) -> int:
                         help='stretch every wall-clock timeout (sim with RTF < 1)')
     parser.add_argument('--no-detect', action='store_true',
                         help='skip the AprilTag visibility check on captured images')
+    parser.add_argument('--no-ready', action='store_true',
+                        help='start directly at pose 0 without moving to READY first')
     parser.add_argument('--stop-on-failure', action='store_true',
                         help='abort at the first pose the arm fails to reach')
     args = parser.parse_args(argv if argv is not None else _ros_stripped_argv())

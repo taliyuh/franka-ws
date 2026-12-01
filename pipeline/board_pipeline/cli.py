@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import yaml
 
-from board_pipeline import campaign, diagnose, extract, eye_in_hand, grasp, insert, panda, ros, stationary
+from board_pipeline import campaign, diagnose, extract, eye_in_hand, grasp, insert, panda, ros, stationary, submission
 from board_pipeline.config import SETUPS, Config, PipelineError, load_yaml
 from board_pipeline.session import (BOARD_POSE, CALIBRATION, REUSED, Context, Session,
                                     run_stage, step_status)
@@ -302,6 +302,20 @@ def cmd_campaign(cfg: Config, args) -> None:
         campaign.cmd_peg(session, args)
     else:
         campaign.cmd_status(session, args)
+
+
+def cmd_submission(cfg: Config, args) -> None:
+    session = Session.open(cfg, args.session)
+    if args.action == "start":
+        submission.cmd_start(session, args)
+    elif args.action == "run":
+        submission.cmd_run(session, args, _probe_target)
+    elif args.action == "peg":
+        submission.cmd_peg(session, args)
+    elif args.action == "test-mnet":
+        submission.cmd_test_mnet(session, args)
+    else:
+        submission.cmd_status(session, args)
 
 
 def cmd_found(cfg: Config, args) -> None:
@@ -700,6 +714,35 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--step", nargs=3, metavar=("ROUND", "SHAPE", "CLEARANCE"),
                    help="also go on from this insert (e.g. 3 hexagon c1mm)")
     p.set_defaults(func=cmd_campaign)
+
+    p = sub.add_parser(
+        "submission", help="ManipulationNet Peg-in-Hole Full Autonomy submission mode (20 holes, feeder -> R1..R4)",
+        description="Runs one 20-hole ManipulationNet submission (c3mm -> c1mm -> c0p2mm -> c0p03mm across "
+                    "round -> hexagon -> triangle -> rectangle -> l_shape), starting from per-peg feeder "
+                    "positions, merging FCI connections, using faster free-air speeds, and calling mnet-client "
+                    "finished/skipped services after every subtask.")
+    ssub = p.add_subparsers(dest="action", required=True, metavar="ACTION")
+    sc = ssub.add_parser("start", help="initialize a new ManipulationNet submission (pegs in feeder sockets)")
+    sc.add_argument("--fresh", action="store_true", help="replace an existing submission")
+    sc = ssub.add_parser("run", help="run (or resume) the 20-hole submission")
+    sc.add_argument("--max-inserts", type=int, default=None, metavar="N", help="stop after N subtasks")
+    sc.add_argument("--no-board-correction", action="store_true",
+                    help="aim every insert at the vision hole")
+    sc.add_argument("--corner-in", choices=insert.CORNER_IN_MODES, default=None,
+                    help="override insert.corner_in")
+    sc.add_argument("--no-mnet", action="store_true",
+                    help="skip mnet-client ROS service calls (offline/local rehearsal)")
+    sc.add_argument("--allow-placeholders", action="store_true",
+                    help="allow running even while submission.feeder has placeholder=true entries")
+    sc.add_argument("--dry-run", action="store_true", help="list remaining subtasks; no motion")
+    ssub.add_parser("status", help="show submission progress, score, and peg locations")
+    sc = ssub.add_parser("peg", help="update a peg's location (feeder, hole name, hand, or unknown)")
+    sc.add_argument("shape")
+    sc.add_argument("--at", required=True, metavar="LOC", help="feeder, hole name, hand, or unknown")
+    sc = ssub.add_parser("test-mnet", help="test calling the configured mnet-client ROS service")
+    sc.add_argument("--status", choices=("finished", "skipped"), default="finished",
+                    help="which mnet-client service to test (default finished)")
+    p.set_defaults(func=cmd_submission)
 
     p = sub.add_parser("found", help="the holes insert found, and the board correction they give",
                        description="Lists <session>/insert/found_holes.yaml and the board correction fitted to the "

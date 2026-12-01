@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -398,24 +400,38 @@ def plan_views(q0, base_board, x, K, width, height, count, p, robot_side=0):
         max_step = max(max_step, np.degrees(np.abs(q - prev).max()))
         prev = q
 
-    # The capture tool moves to READY first; READY -> look pose is the path
-    # already used to reach the look pose, so the list starts there.
-    poses = [q0] + [accepted[i][0] for i in order]
+    # The arm is already at the look pose (q0) from the `look` step, and `look/view` is reused in `fit`.
+    # Visit the far-side views first straight from q0 (no redundant READY bounce or q0 re-capture),
+    # then transition through READY once to visit any robot-side views.
+    poses = [accepted[i][0] for i in order]
     tilts = [math.degrees(math.acos(np.clip(-accepted[i][1][:3, 2] @ normal, -1, 1))) for i in order]
     dists = [np.linalg.norm(accepted[i][1][:3, 3] - centre) for i in order]
-    report = [f"selected {len(poses)} poses (including the look pose) from {len(accepted)} candidates",
+    report = [f"selected {len(poses)} planned poses (+ reused look pose) from {len(accepted)} candidates",
               f"view tilt {min(tilts):.0f}-{max(tilts):.0f} deg, distance {min(dists):.2f}-{max(dists):.2f} m",
               f"lowest link origin above the board top along all paths: {path_min * 1000:.0f} mm",
               f"largest single-joint move between consecutive poses: {max_step:.0f} deg"]
     if robot_side > 0:
-        # READY -> robot-side views -> READY -> look pose: READY -> look pose is the
-        # path the capture tool already takes at the start.
         side, side_report = robot_side_views(robot_side, centre, normal, base_board, x, visible, clear,
                                              segment_ok, p)
         if side:
-            poses = side + [panda.READY.copy()] + poses
+            poses = poses + [panda.READY.copy()] + side
         report += side_report
     return poses, report
+
+
+def _fit_view_worker(task: tuple) -> tuple[str, dict | None, float]:
+    """Top-level worker for parallel rim fitting across CPU cores."""
+    pose_refinement, view_dir, intr, pred_pose, bias = task
+    cfg_stub = SimpleNamespace(pose_refinement=Path(pose_refinement))
+    rimfit.load(cfg_stub)
+    view = Path(view_dir)
+    result = rimfit.fit_from_pose(view, intr, pred_pose, bias)
+    if result is not None:
+        rimfit.overlay(view, intr, result["T_cam_board"], view / "overlay.jpg")
+        dist = float(np.linalg.norm(np.asarray(result["T_cam_board"])[:3, 3]))
+    else:
+        dist = 0.0
+    return view.name, result, dist
 
 
 # ======================================================================= steps
@@ -433,14 +449,15 @@ def _settings(ctx: Context) -> dict:
     return ctx.cfg["eye_in_hand"]
 
 
-def _capture_tool(ctx: Context, poses: Path, out: Path) -> None:
+def _capture_tool(ctx: Context, poses: Path, out: Path, no_ready: bool = False) -> None:
     e = _settings(ctx)
+    extra = ["--no-ready"] if no_ready else []
     ros.rosrun(ctx.cfg, "panda_calibration", "run_calibration_capture",
                "--reuse", _cp(ctx, poses),
                "--cameras", _cp(ctx, ctx.cfg.path(e["cameras_config"])),
                "--config", _cp(ctx, ctx.cfg.path(ctx.cfg["robot"]["config"])),
                "--out", _cp(ctx, out), "--speed-scale", e["speed_scale"], "--no-detect",
-               "--timeout-scale", e.get("timeout_scale", 1.0),
+               "--timeout-scale", e.get("timeout_scale", 1.0), *extra,
                own=out.parent, interactive=True)
 
 
@@ -560,10 +577,20 @@ def make_steps(stage: str) -> list[Step]:
     def capture(ctx: Context, out: Path) -> None:
         poses = ctx.step_dir(stage, "plan") / "poses.yaml"
         count = len(yaml.safe_load(poses.read_text())["poses"])
-        _confirm(ctx, f"The arm moves to READY, then through {count} planned views of the board "
-                      f"at speed scale {_settings(ctx)['speed_scale']}.")
+        # Skip the redundant move back to READY if the arm is already sitting at the look pose.
+        no_ready = False
         try:
-            _capture_tool(ctx, poses, out / "capture")
+            q_look = np.asarray(json.loads(
+                (ctx.step_dir(stage, "seed_fit") / "view" / "joints.json").read_text())["measured_joints"], float)
+            q_now = ros.current_joints(ctx.cfg)
+            if q_now is not None and float(np.abs(np.asarray(q_now, float) - q_look).max()) < 0.15:
+                no_ready = True
+        except Exception:
+            no_ready = False
+        _confirm(ctx, f"The arm moves {'directly from the look pose ' if no_ready else 'to READY, then '}through "
+                      f"{count} planned views of the board at speed scale {_settings(ctx)['speed_scale']}.")
+        try:
+            _capture_tool(ctx, poses, out / "capture", no_ready=no_ready)
         except PipelineError:
             # The tool exits non-zero when any single pose fails (an unreachable
             # view, a reflex that aborted a move); the views it did record are good, and the
@@ -592,9 +619,21 @@ def make_steps(stage: str) -> list[Step]:
         else:
             cal = _calibration(ctx)
             predict = lambda q: cal.cam_board(q, base_board)  # noqa: E731
-        rimfit.load(ctx.cfg)
+
+        # Reuse the already-captured + fitted look view so we never waste time re-capturing look_pose.
         good = 0
+        seed_view = ctx.step_dir(stage, "seed_fit") / "view"
+        if (seed_view / "board_fit.json").exists() and (seed_view / "color.png").exists():
+            look_out = out / "b_look"
+            shutil.copytree(seed_view, look_out)
+            fit_data = json.loads((look_out / "board_fit.json").read_text())
+            ok = fit_data.get("mad_px", 0.0) <= e["max_mad_px"]
+            good += ok
+            print(f"  b_look (reused): rim mad {fit_data.get('mad_px', 0.0):.3f} px"
+                  + ("" if ok else "  (above max_mad_px, will be excluded)"))
+
         poses = load_yaml(capture_dir / "poses.yaml")["poses"]
+        tasks = []
         for pose in poses:
             index = int(pose["index"])
             image = capture_dir / "images" / f"pose_{index:03d}_{camera}.png"
@@ -608,21 +647,30 @@ def make_steps(stage: str) -> list[Step]:
             q = np.asarray(pose["measured_joints"], float)
             (view / "joints.json").write_text(json.dumps(
                 {"joint_names": pose["joint_names"], "measured_joints": q.tolist()}, indent=2))
-            result = rimfit.fit_from_pose(view, intr, predict(q), bias)
+            tasks.append((str(ctx.cfg.pose_refinement), str(view), np.asarray(intr, float),
+                          predict(q), None if bias is None else np.asarray(bias, float)))
+
+        workers = min(len(tasks), max(1, os.cpu_count() or 1))
+        if workers > 1:
+            print(f"  fitting {len(tasks)} views in parallel ({workers} workers)")
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(_fit_view_worker, tasks))
+        else:
+            results = [_fit_view_worker(t) for t in tasks]
+
+        for name, result, dist in results:
             if result is None:
-                print(f"  {view.name}: FIT FAILED")
+                print(f"  {name}: FIT FAILED")
                 continue
-            rimfit.overlay(view, intr, result["T_cam_board"], view / "overlay.jpg")
             ok = result["mad_px"] <= e["max_mad_px"]
             good += ok
-            print(f"  {view.name}: rim mad {result['mad_px']:.3f} px  "
-                  f"dist {np.linalg.norm(np.asarray(result['T_cam_board'])[:3, 3]):.3f} m"
+            print(f"  {name}: rim mad {result['mad_px']:.3f} px  dist {dist:.3f} m"
                   + ("" if ok else "  (above max_mad_px, will be excluded)"))
         minimum = 10 if calibrating else 3
         if good < minimum:
             raise PipelineError(f"only {good} views fitted well (need {minimum}); "
                                 f"look at the overlays under {out}")
-        print(f"  {good}/{len(poses)} views usable")
+        print(f"  {good}/{len(poses) + (1 if (out / 'b_look').exists() else 0)} views usable")
 
     def bundle(ctx: Context, out: Path) -> None:
         views = sorted(d for d in ctx.step_dir(stage, "fit").iterdir() if (d / "board_fit.json").exists())
@@ -744,19 +792,29 @@ def make_steps(stage: str) -> list[Step]:
     def solve_locate(ctx: Context, out: Path) -> None:
         e = _settings(ctx)
         cal = _calibration(ctx)
-        views = _load_views(ctx.step_dir(stage, "fit"), e["max_mad_px"])
+        fit_dir = ctx.step_dir(stage, "fit")
+        raw_views = sorted(d for d in fit_dir.iterdir()
+                           if d.is_dir() and (d / "board_fit.json").exists() and (d / "color.png").exists())
+        if raw_views and e["locate"].get("refine_frozen_bundle", True):
+            rimfit.load(ctx.cfg)
+            bundled_dir = out / "bundled"
+            print(f"  refining {len(raw_views)} views on raw distorted images (frozen intrinsics + rim_bias)")
+            rimfit.refine_views_frozen(raw_views, cal.intrinsics, cal.rim_bias, bundled_dir)
+            views = _load_views(bundled_dir, e["max_mad_px"])
+        else:
+            views = _load_views(fit_dir, e["max_mad_px"])
         if len(views) < 2:
             raise PipelineError(f"only {len(views)} usable views; rerun `pipeline locate --from capture`")
-        estimates ={w["name"]: cal.base_board(w["q"], w["cam_board"]) for w in views}
+        estimates = {w["name"]: cal.base_board(w["q"], w["cam_board"]) for w in views}
         limit = e["locate"]["max_view_spread_mm"]
         kept = dict(estimates)
         while True:
-            mean = mean_transform(list(kept.values()))
+            mean = fit_board_pose_soft_l1(list(kept.values()))
             spread = {k: corner_distance_mm(T, mean) for k, T in kept.items()}
             worst = max(spread, key=spread.get)
             if spread[worst] <= limit or len(kept) <= 2:
                 break
-            print(f"  {worst}: {spread[worst]:.3f} mm from the mean, dropped")
+            print(f"  {worst}: {spread[worst]:.3f} mm from the fitted board, dropped")
             del kept[worst]
         if len(kept) < 2 or spread[worst] > limit:
             raise PipelineError(f"views disagree by more than {limit} mm; recalibrate or check overlays")
@@ -804,6 +862,22 @@ def mean_transform(transforms):
     T[:3, :3] = Rotation.from_matrix([t[:3, :3] for t in transforms]).mean().as_matrix()
     T[:3, 3] = np.mean([t[:3, 3] for t in transforms], axis=0)
     return T
+
+
+def fit_board_pose_soft_l1(transforms) -> np.ndarray:
+    """6-DOF board pose minimizing soft_l1 corner-point residuals (mm) across views,
+    matching `calibrate`'s `chain_model` objective."""
+    v0 = panda.to_vec(mean_transform(transforms))
+    if len(transforms) <= 1:
+        return panda.from_vec(v0)
+    targets = [(t @ POINTS)[:3] for t in transforms]
+
+    def residuals(v):
+        ref = (panda.from_vec(v) @ POINTS)[:3]
+        return np.concatenate([(p - ref).ravel() for p in targets]) * 1e3
+
+    sol = least_squares(residuals, v0, loss="soft_l1", f_scale=1.0, x_scale="jac")
+    return panda.from_vec(sol.x)
 
 
 def corner_distance_mm(a, b):

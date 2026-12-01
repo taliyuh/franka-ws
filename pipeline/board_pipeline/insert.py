@@ -535,10 +535,11 @@ def move_to_hole(cfg: Config, s: dict, run_dir: Path, target_q: list[float], nam
 
 def lift(cfg: Config, s: dict, run_dir: Path, distance: float, name: str, tool=None,
          dq: list[float] | None = None, result: bool = False, to_z: float | None = None,
-         to_xy=None, upright: bool = False) -> bool:
+         to_xy=None, upright: bool = False, release_width_mm: float | None = None) -> bool:
     """peg_search lift: the tip straight up, down if negative (libfranka's joint position controller; stops if held
     back). Passes tool geometry, load, and joint offsets so NE_T_EE, gravity, and FK match the run. result: write
-    <name>.json (the start pose: after a release, where extract finds the peg again)."""
+    <name>.json (the start pose: after a release, where extract finds the peg again). release_width_mm: open the
+    fingers to this width in the same FCI call before lifting."""
     log = f"{CONTAINER_RUN_DIR}/{name}.csv"
     extra = ["--result", f"{CONTAINER_RUN_DIR}/{name}.json"] if result else []
     if to_z is not None:  # to a tip height (the travel heights) instead of a distance
@@ -547,6 +548,8 @@ def lift(cfg: Config, s: dict, run_dir: Path, distance: float, name: str, tool=N
         extra += ["--to-xy", f"{float(to_xy[0]):.6f}", f"{float(to_xy[1]):.6f}"]
     if upright:
         extra += ["--upright"]
+    if release_width_mm is not None:
+        extra += ["--release-width", f"{float(release_width_mm) / 1000.0:.5f}"]
     return robot_program(cfg, s, run_dir, "peg_search", [s["robot_ip"], "lift", log, "--lift-m", f"{distance:.5f}",
                                                          *_tool_and_load_args(s, tool, dq), *_free_speed_args(s),
                                                          *_backstop(s), *extra, "--yes"]) == 0
@@ -1343,15 +1346,8 @@ def local_options(s: dict) -> dict:
     return out
 
 
-def release_record(result_file: Path, hole: str, shape: str, summary: dict, plane: dict | None, hole_base,
-                   board_z_guess: float, tool, dq: list[float] | None = None) -> dict | None:
-    """Where the released peg is, for extract (2026-11-23): the tip pose (peg_search's EE frame, calibrated) when
-    the hand opened, from lift_release.json, and the robot's board height at the hole (the touched plane, else the
-    board height model's or vision's). None: no result (an older peg_search, or the lift failed before it)."""
-    if not result_file.exists():
-        return None
-    result = json.loads(result_file.read_text())
-    pose = result.get("start_pose")
+def release_record_from_pose(pose: list, run_name: str, hole: str, shape: str, plane: dict | None, hole_base,
+                             board_z_guess: float, tool, dq: list[float] | None = None) -> dict | None:
     if not pose or len(pose) != 16:
         return None
     if plane and plane.get("point") and plane.get("slope"):
@@ -1361,9 +1357,21 @@ def release_record(result_file: Path, hole: str, shape: str, summary: dict, plan
         board_z = float(board_z_guess)
     return {"hole": hole, "shape": shape, "tip_pose": [float(v) for v in pose], "board_z_m": board_z,
             "tip_offset_tcp_m": [float(v) for v in tool.tip_offset], "period_rad": float(tool.period),
-            "run": result_file.parent.name, "tip_below_board_m": board_z - float(pose[11]),
+            "run": run_name, "tip_below_board_m": board_z - float(pose[11]),
             "vision_board_z_m": float(hole_base[2]),
             "joint_offsets_rad": [float(v) for v in dq] if dq else None, "arm_angle_deg": arm_angle_deg(tool)}
+
+
+def release_record(result_file: Path, hole: str, shape: str, summary: dict, plane: dict | None, hole_base,
+                   board_z_guess: float, tool, dq: list[float] | None = None) -> dict | None:
+    """Where the released peg is, for extract (2026-11-23): the tip pose (peg_search's EE frame, calibrated) when
+    the hand opened, from lift_release.json, and the robot's board height at the hole (the touched plane, else the
+    board height model's or vision's). None: no result (an older peg_search, or the lift failed before it)."""
+    if not result_file.exists():
+        return None
+    result = json.loads(result_file.read_text())
+    return release_record_from_pose(result.get("start_pose"), result_file.parent.name, hole, shape, plane, hole_base,
+                                    board_z_guess, tool, dq)
 
 
 def _backstop(s: dict) -> list:
@@ -1371,17 +1379,20 @@ def _backstop(s: dict) -> list:
     return ["--posture-max-force-change", f"{float(s.get('lift_max_force_change', 50)):g}"]
 
 
-def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail: bool = True) -> dict:
+def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail: bool = True,
+        holes_override: dict | None = None, settings_override: dict | None = None) -> dict:
     """probe_target: cli._probe_target (writes the hole's target and tool files, returns the probe_board argv).
     restart_launch False: robot.launch stays stopped at the end (campaign: extract follows, libfranka only).
     Returns {"inserted", "stopped", "out", "summary"}; raise_on_fail False: also when it did not insert."""
     cfg = session.cfg
     s = settings(cfg)
+    if settings_override:
+        s = {**s, **settings_override}
     override = (s.get("hole_overrides") or {}).get(args.hole)
     if override:
         s = {**s, **override}
         print(f"insert: {args.hole} overrides (insert.hole_overrides): {override}")
-    holes = load_yaml(cfg.path(cfg["holes"]))["holes"]
+    holes = holes_override if holes_override is not None else load_yaml(cfg.path(cfg["holes"]))["holes"]
     if args.hole not in holes:
         raise PipelineError(f"unknown hole {args.hole!r}; `pipeline holes` lists them")
     attempts = args.attempts or int(s["attempts"])
@@ -1614,9 +1625,35 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
         first_argv += plunge_argv
     peg_travel, hand_travel = travel_heights(s)
     use_libfranka_travel = s.get("travel", "libfranka") == "libfranka" and extract_ik_seed(probe_argv) is not None
+    merge_fci = bool(s.get("merge_fci", False))
+    merge_approach = merge_fci and use_libfranka_travel and not args.here
+    will_centre = (not getattr(args, "no_record", False) and bool(s.get("centre_after_insert", True))
+                   and not getattr(args, "no_centre", False) and clearance_mm >= min_centre_mm)
+    merge_release = merge_fci and not will_centre
+    if merge_release:
+        rel_width = release_width_mm(s, tool, holes=holes, hole_name=args.hole)
+        rel_z = float(hole_base[2]) + hand_travel if hand_travel is not None else None
+        release_args = ["--release-width", f"{rel_width / 1000.0:.5f}",
+                        *(["--release-lift-to-z", f"{rel_z:.5f}"] if rel_z is not None else
+                          ["--release-lift-m", f"{float(s['lift_m']):.5f}"])]
+        drop_argv = [*drop_argv, *release_args]
+        peck_argv = [*peck_argv, *release_args]
+        common_prefix = [*common_prefix, *_free_speed_args(s), *release_args]
+        common = [*common, *_free_speed_args(s), *release_args]
+        first_argv = [*first_argv, *_free_speed_args(s), *release_args]
+    if merge_approach:
+        seed = extract_ik_seed(probe_argv)
+        t_z = float(hole_base[2]) + height_mm / 1000.0
+        tr_z = float(hole_base[2]) + peg_travel if peg_travel is not None else None
+        approach_args = ["--target-q", *(f"{v:.8f}" for v in seed),
+                         *(["--travel-z", f"{tr_z:.6f}"] if tr_z is not None else []),
+                         "--target-z", f"{t_z:.6f}"]
+        drop_argv = [*drop_argv, *approach_args]
+        peck_argv = [*peck_argv, *approach_args]
+        first_argv = [*first_argv, *(_free_speed_args(s) if not merge_release else []), *approach_args]
     if args.dry_run:  # nothing is written: peg_search gets a temporary folder to mount
         out = Path(tempfile.mkdtemp(prefix="insert_dry_"))
-        if use_libfranka_travel:
+        if use_libfranka_travel and not merge_approach:
             seed = extract_ik_seed(probe_argv)
             t_z = float(hole_base[2]) + height_mm / 1000.0
             tr_z = float(hole_base[2]) + peg_travel if peg_travel is not None else None
@@ -1624,9 +1661,9 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                                 tool=tool, dq=dq, dry_run=True):
                 shutil.rmtree(out, ignore_errors=True)
                 raise PipelineError("peg_search move refused the options (above)")
-        elif ros.controller_states(cfg):
+        elif not use_libfranka_travel and ros.controller_states(cfg):
             ros.rosrun(cfg, "panda_calibration", "probe_board", *probe_argv, "--dry-run")
-        else:
+        elif not use_libfranka_travel:
             print("ROS (robot.launch) is not running: the probe's IK is not checked (probe_board --dry-run needs it)")
         dry = drop_argv if method == "plunge" else peck_argv if method == "peck" else first_argv
         print(f"\npeg_search, {'the peck search' if method == 'peck' else 'attempt 1'} (dry run, no connection):")
@@ -1658,7 +1695,11 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
     clearance = peg_travel - height_mm / 1000.0 if peg_travel is not None and peg_travel > height_mm / 1000.0 + 0.005 \
         else None
     if not args.here:
-        if use_libfranka_travel:
+        if merge_approach:
+            if launch_running(cfg, s):
+                stop_launch(cfg, s)
+            print("\n== approach merged into first peg_search call (1 FCI connection) ==", flush=True)
+        elif use_libfranka_travel:
             if launch_running(cfg, s):
                 stop_launch(cfg, s)
             print("\n== move: approach the hole (peg_search move) ==", flush=True)
@@ -1826,19 +1867,37 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                 inserted = False
             else:
                 # Up to the empty hand's travel height (insert.hand_travel_mm, where extract starts), else lift_m.
+                ins_by = summary.get("inserted_by") or {}
                 release_z = float(hole_base[2]) + hand_travel if hand_travel is not None else None
                 width = release_width_mm(s, tool, holes=holes, hole_name=args.hole)
-                print(f"\n== release: open the hand to {width:g} mm, " +
-                      (f"up to the empty-hand travel height ({hand_travel * 1e3:g} mm over the board) =="
-                       if release_z is not None else f"lift {s['lift_m'] * 100:g} cm =="))
-                if not open_hand(cfg, s, out, width):
-                    summary["stopped"] = "the hand did not open: not lifting (the peg is in the hole)"
-                elif not lift(cfg, s, out, float(s["lift_m"]), "lift_release", tool=tool, dq=dq, result=True,
-                              to_z=release_z):
-                    summary["stopped"] = "the lift after the release failed"
-                summary["release"] = release_record(out / "lift_release.json", args.hole, shape, summary,
-                                                    plane if method != "plunge" else summary.get("plane"),
-                                                    hole_base, peck_board_z, tool, dq)
+                if ins_by.get("released"):
+                    print(f"\n== release: already opened to {width:g} mm and lifted in merged FCI call ==")
+                    summary["release"] = release_record_from_pose(
+                        ins_by.get("release_start_pose"), out.name, args.hole, shape,
+                        plane if method != "plunge" else summary.get("plane"),
+                        hole_base, peck_board_z, tool, dq)
+                elif merge_fci:
+                    print(f"\n== release + lift (merged FCI): open to {width:g} mm, " +
+                          (f"up to {hand_travel * 1e3:g} mm over the board =="
+                           if release_z is not None else f"lift {s['lift_m'] * 100:g} cm =="))
+                    if not lift(cfg, s, out, float(s["lift_m"]), "lift_release", tool=tool, dq=dq, result=True,
+                                to_z=release_z, release_width_mm=width):
+                        summary["stopped"] = "the merged release + lift failed"
+                    summary["release"] = release_record(out / "lift_release.json", args.hole, shape, summary,
+                                                        plane if method != "plunge" else summary.get("plane"),
+                                                        hole_base, peck_board_z, tool, dq)
+                else:
+                    print(f"\n== release: open the hand to {width:g} mm, " +
+                          (f"up to the empty-hand travel height ({hand_travel * 1e3:g} mm over the board) =="
+                           if release_z is not None else f"lift {s['lift_m'] * 100:g} cm =="))
+                    if not open_hand(cfg, s, out, width):
+                        summary["stopped"] = "the hand did not open: not lifting (the peg is in the hole)"
+                    elif not lift(cfg, s, out, float(s["lift_m"]), "lift_release", tool=tool, dq=dq, result=True,
+                                  to_z=release_z):
+                        summary["stopped"] = "the lift after the release failed"
+                    summary["release"] = release_record(out / "lift_release.json", args.hole, shape, summary,
+                                                        plane if method != "plunge" else summary.get("plane"),
+                                                        hole_base, peck_board_z, tool, dq)
         if not inserted and ("stopped" not in summary or "lift" not in summary["stopped"]):
             end_z = float(hole_base[2]) + peg_travel if peg_travel is not None else None
             print("\n== not inserted: " + (f"up to the travel height with the peg ({peg_travel * 1e3:g} mm over the "

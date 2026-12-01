@@ -44,7 +44,7 @@ eye_in_hand:
   # way). Needs to be within ~1 cm.
   prior_handeye: pipeline/config/azure_prior_handeye.json
   look_pose: pipeline/config/azure_look_pose.yaml
-  speed_scale: 0.3
+  speed_scale: 0.5
   # Multiplies the capture tool's wait for a fresh frame (10 s) and its motion
   # timeouts; >1 tolerates a camera stream that stalls for a few seconds.
   timeout_scale: 3.0
@@ -93,7 +93,9 @@ eye_in_hand:
     # back as "scale", "sag" to fit the camera distance scale and the mount sag.
     model: ["off"]
   locate:
-    views: 8
+    views: 6
+    robot_side_views: 2
+    refine_frozen_bundle: true        # refine views on raw distorted images with frozen intrinsics + rim_bias
     max_view_spread_mm: 1.5           # views disagreeing more than this are dropped
   plan:                               # view generation, see eye_in_hand.plan_views
     min_dist: 0.40
@@ -462,10 +464,8 @@ extract:
   grasp_gate:
     contact_mm: -22.0
     contact_tol_mm: 3.0
-    # v3 fingers (2026-11-27): hexagon -0.21 from one good extract (roof -21.5 mm); the others are not measured
-    # yet, so their width check is off (v2 values: round -0.80, hexagon -0.77, triangle -0.64, rectangle -1.25,
-    # l_shape -1.44). Fill them in from extract.json width_off of good extracts.
-    width_off_mm: {hexagon: -0.21}
+    # v3 fingers (measured across 62-72 good extracts per shape from 2026-11-27/28 campaigns):
+    width_off_mm: {round: -0.48, hexagon: -0.52, triangle: -0.39, rectangle: -0.75, l_shape: -0.78}
     width_tol_mm: 0.5
     slip_tol_mm: 0.3
     put_back: true
@@ -508,3 +508,33 @@ campaign:
   # missed 4 of 5 episodes, each miss 5 tilt searches scraping the acrylic around it, now grooved.
   # 21:17: corner-in trial 2 inserted it (insert.hole_overrides); back in the campaign with that override.
   skip_holes: []
+
+# pipeline submission (board_pipeline/submission.py): ManipulationNet Peg-in-Hole Full Autonomy mode.
+# Leaves `campaign` unchanged. Single 20-hole pass: 4 clearances x 5 shapes (A->B->C->D->E).
+submission:
+  shapes: [round, hexagon, triangle, rectangle, l_shape]
+  clearances: [c3mm, c1mm, c0p2mm, c0p03mm]
+  extract_vision_clearances: [c3mm, c1mm]
+  no_board_correction_holes: [l_shape_c3mm]
+  # Speed-optimized overrides applied only in `pipeline submission` (campaign keeps insert.* defaults):
+  insert_overrides:
+    merge_fci: true
+    free_move_speed_m_s: 0.25
+    free_joint_speed_rad_s: 1.2
+    centre_touches: 4
+  # ManipulationNet mnet-client ROS service triggers (Full Autonomy):
+  mnet:
+    mode: ros2                 # ros2 | ros1 | disabled
+    ssh_host: null             # optional: "user@host" if mnet-client runs on a second PC
+    ros_domain_id: null        # optional: ROS_DOMAIN_ID for ros2 mode
+    finished_service: /mnet_client/current_task_finished
+    skipped_service: /mnet_client/current_task_skipped
+    timeout_s: 15.0
+  # Per-peg starting positions (feeder sockets) in BOARD frame (m, deg).
+  # PLACEHOLDERS: update x_m, y_m, z_m, yaw_deg to your physical feeder and set placeholder: false.
+  feeder:
+    round:     {placeholder: true, x_m: -0.128, y_m: -0.165, z_m: 0.025, yaw_deg: 0.0, clearance_mm: 1.0}
+    hexagon:   {placeholder: true, x_m: -0.068, y_m: -0.165, z_m: 0.025, yaw_deg: 0.0, clearance_mm: 1.0}
+    triangle:  {placeholder: true, x_m:  0.000, y_m: -0.165, z_m: 0.025, yaw_deg: 0.0, clearance_mm: 1.0}
+    rectangle: {placeholder: true, x_m:  0.061, y_m: -0.165, z_m: 0.025, yaw_deg: 0.0, clearance_mm: 1.0}
+    l_shape:   {placeholder: true, x_m:  0.120, y_m: -0.165, z_m: 0.025, yaw_deg: 0.0, clearance_mm: 1.0}

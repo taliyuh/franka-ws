@@ -195,3 +195,65 @@ def bundle(views: list[Path], intr0, free: list[str], out_dir: Path) -> dict:
             rms_px=float(np.sqrt((res ** 2).mean())), n=int(len(res)), mode="bundled"), indent=2))
     return {"names": INTRINSIC_NAMES, "factory": intr0.tolist(), "refined": intr.tolist(),
             "free": list(free), "rim_bias": bias.tolist()}
+
+
+def refine_views_frozen(views: list[Path], intr, rim_bias, out_dir: Path) -> None:
+    """Refine every view's T_cam_board on the raw distorted grayscale image with intrinsics and
+    rim_bias completely frozen — matching `calibrate`'s `bundle` convention without `cv2.undistort`.
+    Writes out_dir/<view>/{board_fit.json, joints.json}."""
+    from scipy.optimize import least_squares
+    br = bundle_rims
+    br.project = _project_rational
+    br.NINTR = 12
+    br.NSH = br.NINTR + br.NBIAS
+
+    intr = np.asarray(intr, float)
+    bias = np.asarray(rim_bias, float) if rim_bias is not None else board_model.RIM_BIAS0.copy()
+    pts3, nrm2, level, loop = board_model.build_levels()
+    loaded = []
+    for d in views:
+        image = cv2.imread(str(d / "color.png"), cv2.IMREAD_GRAYSCALE)
+        T = np.asarray(json.loads((d / "board_fit.json").read_text())["T_cam_board"])
+        v = br.View()
+        v.pose = v.name = v.label = d.name
+        v.rvec = cv2.Rodrigues(T[:3, :3])[0].ravel()
+        v.tvec = T[:3, 3].copy()
+        x0, x1, y0, y1 = br.crop_bounds(_project_rational(pts3, v.rvec, v.tvec, intr), image.shape)
+        v.gx, v.gy = br.gradient_images(image, x0, x1, y0, y1)
+        v.ox, v.oy = x0, y0
+        loaded.append(v)
+
+    for source, v in zip(views, loaded):
+        for S in (6, 4, 4):
+            obs = br.measure([v], intr, pts3, nrm2, S, level, loop, bias)
+            if not obs or len(obs[0]["idx"]) < 20:
+                break
+            o = obs[0]
+
+            def view_res(pose6):
+                rv, tv = pose6[:3], pose6[3:6]
+                P = board_model.biased_pts(pts3[o["idx"]], nrm2[o["idx"]], level[o["idx"]],
+                                           cv2.Rodrigues(rv)[0], tv, bias)
+                proj, _ = br.project_with_normals(P, nrm2[o["idx"]], rv, tv, intr)
+                return ((proj - o["q"]) * o["d"]).sum(1)
+
+            sol = least_squares(view_res, np.r_[v.rvec, v.tvec], loss="soft_l1",
+                                f_scale=1.5, x_scale="jac", method="trf", max_nfev=30)
+            v.rvec = sol.x[:3].copy()
+            v.tvec = sol.x[3:6].copy()
+
+        obs = br.measure([v], intr, pts3, nrm2, 4, level, loop, bias)
+        o = obs[0]
+        P = board_model.biased_pts(pts3[o["idx"]], nrm2[o["idx"]], level[o["idx"]],
+                                   cv2.Rodrigues(v.rvec)[0], v.tvec, bias)
+        projected, _ = br.project_with_normals(P, nrm2[o["idx"]], v.rvec, v.tvec, intr)
+        res = ((projected - o["q"]) * o["d"]).sum(1)
+        T = np.eye(4)
+        T[:3, :3] = cv2.Rodrigues(v.rvec)[0]
+        T[:3, 3] = v.tvec
+        out = out_dir / v.name
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "joints.json").write_bytes((source / "joints.json").read_bytes())
+        (out / "board_fit.json").write_text(json.dumps(dict(
+            T_cam_board=T.tolist(), mad_px=float(np.median(np.abs(res))),
+            rms_px=float(np.sqrt((res ** 2).mean())), n=int(len(res)), mode="bundled_frozen"), indent=2))

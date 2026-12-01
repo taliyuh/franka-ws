@@ -122,7 +122,7 @@ def hole_tool(cfg, hole: dict, name: str, turn: float | None = None,
     source, grasps = _grasps(cfg)
     try:
         shape = grasps["shapes"][hole["shape"]]
-        centre = grasps["holes"][name]
+        centre = (grasps["holes"].get(name) or {"x_m": 0.0, "y_m": 0.0}) if hole.get("feeder") else grasps["holes"][name]
     except KeyError as error:
         raise PipelineError(f"{source} has no grasp for {name} ({hole['shape']}); "
                             "regenerate it with pipeline/tools/extract_grasps.py") from error

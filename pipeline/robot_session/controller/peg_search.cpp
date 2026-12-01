@@ -174,11 +174,15 @@ struct Options {
   double lift_to_x = std::nan("");
   double lift_to_y = std::nan("");
   double lift_max_xy = 0.02;
-  // move mode: joint-space move to --target-q (with optional --travel-z and --target-z)
+  // move mode (and merged approach for extract/peck/tilt-slide): joint-space move to --target-q
   bool has_target_q = false;
   Vector7d target_q = Vector7d::Zero();
   double travel_z = std::nan("");
   double target_z = std::nan("");
+  // merged release + lift (for lift, centre, peck, tilt-slide): open gripper to --release-width and lift
+  double release_width = std::nan("");
+  double release_lift_to_z = std::nan("");
+  double release_lift_m = std::nan("");
   // extract mode (pipeline extract / campaign, 2026-11-23): pull a peg out of a hole with the empty hand. The EE
   // frame is where the held peg's tip would be (--peg-axis-*, --peg-tip-z). Open the fingers to --open-width; joint
   // moves to --grasp-pose's xy and rotation (its z is ignored) and down to --extract-hover-z; then a Cartesian
@@ -489,6 +493,12 @@ Options parseOptions(int argc, char** argv) {
       o.travel_z = std::stod(next());
     } else if (arg == "--target-z") {
       o.target_z = std::stod(next());
+    } else if (arg == "--release-width") {
+      o.release_width = std::stod(next());
+    } else if (arg == "--release-lift-to-z") {
+      o.release_lift_to_z = std::stod(next());
+    } else if (arg == "--release-lift-m") {
+      o.release_lift_m = std::stod(next());
     } else if (arg == "--peck-spacing") {
       o.peck_spacing = std::stod(next());
     } else if (arg == "--peck-radius") {
@@ -795,9 +805,26 @@ Options parseOptions(int argc, char** argv) {
       o.posture_max_error <= 0.0 || o.posture_max_force_change <= 0.0 || o.posture_lift < 0.0 || o.posture_lift > 0.05) {
     fail("--posture-joint-speed in (0, 0.3] rad/s, positive --posture-max-force, --posture-lift in [0, 0.05] m");
   }
-  if (!(o.free_move_speed > 0.0 && o.free_move_speed <= 0.15) ||
-      !(o.free_joint_speed > 0.0 && o.free_joint_speed <= 0.8)) {
-    fail("--free-move-speed in (0, 0.15] m/s and --free-joint-speed in (0, 0.8] rad/s");
+  if (!(o.free_move_speed > 0.0 && o.free_move_speed <= 0.35) ||
+      !(o.free_joint_speed > 0.0 && o.free_joint_speed <= 1.5)) {
+    fail("--free-move-speed in (0, 0.35] m/s and --free-joint-speed in (0, 1.5] rad/s");
+  }
+  if (std::isfinite(o.release_width) && !(o.release_width > 0.0 && o.release_width <= 0.08)) {
+    fail("--release-width must be in (0, 0.08] m");
+  }
+  if (std::isfinite(o.release_lift_m) && !(o.release_lift_m > 0.0 && o.release_lift_m <= 0.3)) {
+    fail("--release-lift-m must be in (0, 0.3] m");
+  }
+  if (o.has_target_q) {
+    if (!o.target_q.allFinite()) {
+      fail("--target-q must have 7 finite joint angles in rad");
+    }
+    for (int i = 0; i < 7; ++i) {
+      if (o.target_q(i) < arm_angle::kQMin(i) + 0.02 || o.target_q(i) > arm_angle::kQMax(i) - 0.02) {
+        fail("--target-q joint " + std::to_string(i + 1) + " (" + std::to_string(o.target_q(i)) +
+             " rad) is outside the Panda joint limits");
+      }
+    }
   }
   if (o.press < 0.0 || o.press > 20.0) {
     fail("--press must be in [0, 20] N");
@@ -1426,9 +1453,9 @@ int main(int argc, char** argv) {
 
     // Posture & calibrated kinematics: arm_angle.h's nominal FK must match libfranka's O_T_EE; when --joint-offsets
     // are given, every tip pose, Jacobian, arm angle, and position path uses q_true = q_meas + joint_offsets.
-    const franka::RobotState before = robot.readOnce();
+    franka::RobotState before = robot.readOnce();
     const Eigen::Affine3d f_t_ee(Eigen::Matrix4d::Map(before.F_T_EE.data()));
-    const Vector7d q_before = Eigen::Map<const Vector7d>(before.q.data());
+    Vector7d q_before = Eigen::Map<const Vector7d>(before.q.data());
     const Eigen::Affine3d tip_before_nom(Eigen::Matrix4d::Map(before.O_T_EE.data()));
     {
       const Eigen::Matrix<double, 6, 1> e = arm_angle::poseError(tip_before_nom, arm_angle::tcp(q_before, f_t_ee));
@@ -1465,14 +1492,14 @@ int main(int argc, char** argv) {
       return jjt.ldlt().solve(j * tau);
     };
 
-    const Eigen::Affine3d tip_before = tcpState(before);
+    Eigen::Affine3d tip_before = tcpState(before);
     if (has_dq) {
       const Eigen::Matrix<double, 6, 1> shift = arm_angle::poseError(tip_before, tip_before_nom);
       std::cout << "calibrated tip shift (cal - nom) at start: " << (shift.head<3>().transpose() * 1e3) << " mm, "
                 << shift.tail<3>().norm() / deg << " deg" << std::endl;
     }
-    const double psi_before = psiOf(q_before);
-    const double psi_target = !hold_psi ? std::nan("") : std::isnan(o.arm_angle_deg) ? psi_before : o.arm_angle_deg * deg;
+    double psi_before = psiOf(q_before);
+    double psi_target = !hold_psi ? std::nan("") : std::isnan(o.arm_angle_deg) ? psi_before : o.arm_angle_deg * deg;
     std::cout << "arm angle: " << psi_before / deg << " deg" << std::endl;
 
     // Joint position moves (libfranka's internal controller) along planned paths: the posture move, and the
@@ -1572,8 +1599,144 @@ int main(int argc, char** argv) {
     };
 
     result_start = result_end = tip_before.translation();
+    auto runApproachMove = [&]() {
+      const Eigen::Matrix3d keep = Eigen::Matrix3d::Constant(std::nan(""));
+      Vector7d q_goal = o.target_q;
+      if (std::isfinite(o.target_z)) {
+        const double dz_goal = o.target_z - tcpOf(q_goal).translation().z();
+        if (std::abs(dz_goal) > 0.0005) {
+          q_goal = arm_angle::line(q_goal, f_t_ee, Eigen::Vector3d(0.0, 0.0, dz_goal), keep, 0.05, 0.0005,
+                                   o.joint_offsets).q.back();
+        }
+      }
+      const Eigen::Vector3d goal_tip = tcpOf(q_goal).translation();
+      std::vector<arm_angle::Path> mlegs;
+      std::vector<std::string> mnames;
+      Vector7d q_cur = q_before;
+      if (std::isfinite(o.travel_z) && tip_before.translation().z() < o.travel_z - 0.002) {
+        const double dz_up = o.travel_z - tip_before.translation().z();
+        mlegs.push_back(arm_angle::line(q_cur, f_t_ee, Eigen::Vector3d(0.0, 0.0, dz_up), keep, 0.05, 0.0005,
+                                        o.joint_offsets));
+        mnames.push_back("lift to travel");
+        q_cur = mlegs.back().q.back();
+      }
+      arm_angle::Path descend_leg;
+      Vector7d q_transit_end = q_goal;
+      bool has_descend = false;
+      if (std::isfinite(o.travel_z) && goal_tip.z() < o.travel_z - 0.002) {
+        arm_angle::Path up_from_goal =
+            arm_angle::line(q_goal, f_t_ee, Eigen::Vector3d(0.0, 0.0, o.travel_z - goal_tip.z()), keep, 0.05, 0.0005,
+                            o.joint_offsets);
+        q_transit_end = up_from_goal.q.back();
+        std::reverse(up_from_goal.q.begin(), up_from_goal.q.end());
+        descend_leg = std::move(up_from_goal);
+        has_descend = true;
+      }
+      if ((q_transit_end - q_cur).norm() > 1e-4) {
+        arm_angle::Path transit;
+        const int steps = 64;
+        const double min_z = std::min(tcpOf(q_cur).translation().z(), tcpOf(q_transit_end).translation().z()) - 0.015;
+        for (int i = 0; i <= steps; ++i) {
+          const double alpha = static_cast<double>(i) / static_cast<double>(steps);
+          const Vector7d q_i = q_cur + alpha * (q_transit_end - q_cur);
+          const double z_i = tcpOf(q_i).translation().z();
+          if (z_i < min_z) {
+            fail("approach move: transit arc dips to z " + std::to_string(z_i * 1e3) + " mm (below " +
+                 std::to_string(min_z * 1e3) + " mm)");
+          }
+          transit.q.push_back(q_i);
+        }
+        mlegs.push_back(std::move(transit));
+        mnames.push_back("transit");
+        q_cur = q_transit_end;
+      }
+      if (has_descend) {
+        mlegs.push_back(std::move(descend_leg));
+        mnames.push_back("descend to target");
+      }
+      double total_s = 0.0;
+      for (const auto& leg : mlegs) {
+        total_s += legDuration(leg, true);
+      }
+      std::cout << "approach move: " << mlegs.size() << " leg(s) to tip " << goal_tip.transpose() * 1e3 << " mm ("
+                << total_s << " s)" << std::endl;
+      stage = "approach";
+      if (!mlegs.empty()) {
+        followLegs(mlegs, 95, mnames, true);
+      }
+      before = robot.readOnce();
+      q_before = Eigen::Map<const Vector7d>(before.q.data());
+      tip_before = tcpState(before);
+      psi_before = psiOf(q_before);
+      psi_target = !hold_psi ? std::nan("") : std::isnan(o.arm_angle_deg) ? psi_before : o.arm_angle_deg * deg;
+      result_start = result_end = tip_before.translation();
+      std::cout << "approach move: arrived at tip " << tip_before.translation().transpose() * 1e3
+                << " mm (off target " << (tip_before.translation() - goal_tip).norm() * 1e3 << " mm)" << std::endl;
+    };
+    auto doReleaseAndLift = [&](std::ostringstream& extra_out) {
+      const franka::RobotState rel_state = robot.readOnce();
+      const Vector7d q_rel = Eigen::Map<const Vector7d>(rel_state.q.data());
+      const Eigen::Affine3d tip_rel = tcpState(rel_state);
+      stage = "release";
+      {
+        franka::Gripper g_rel(argv[1]);
+        if (!g_rel.move(o.release_width, 0.1)) {
+          fail("release: the fingers did not open to --release-width");
+        }
+      }
+      double dz = std::isfinite(o.release_lift_to_z)
+                      ? o.release_lift_to_z - tip_rel.translation().z()
+                      : (std::isfinite(o.release_lift_m) ? o.release_lift_m : 0.06);
+      if (dz < -0.05 || dz > 0.3) {
+        fail("release lift: " + std::to_string(dz * 1e3) + " mm, outside [-50, 300] mm");
+      }
+      const Eigen::Matrix3d keep = Eigen::Matrix3d::Constant(std::nan(""));
+      arm_angle::Path up;
+      for (int k = 0;; ++k) {
+        try {
+          up = arm_angle::line(q_rel, f_t_ee, Eigen::Vector3d(0.0, 0.0, dz), keep, k == 0 ? 0.15 : 0.05, 0.0002,
+                               o.joint_offsets);
+          break;
+        } catch (const std::exception& ex) {
+          if (k == 0) {
+            continue;
+          }
+          if (dz <= 0.02) {
+            throw;
+          }
+          dz = std::max(0.02, 0.8 * dz);
+          std::cout << "release lift: " << ex.what() << "; trying " << dz * 1e3 << " mm" << std::endl;
+        }
+      }
+      std::cout << "release: opened to " << o.release_width * 1e3 << " mm, lifting " << dz * 1e3 << " mm ("
+                << legDuration(up, true) << " s)" << std::endl;
+      stage = "lift";
+      followLegs({up}, 96, {"release lift"}, true);
+      const Eigen::Matrix4d m = tip_rel.matrix();
+      extra_out << ",\n  \"released\": true,\n  \"release_start_pose\": [";
+      for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+          extra_out << (r || c ? ", " : "") << m(r, c);
+        }
+      }
+      extra_out << "],\n  \"release_start_q\": " << jsonVector(q_rel) << ",\n  \"release_lift_m\": " << dz;
+    };
+    const bool want_merged_release = std::isfinite(o.release_width) &&
+                                     (std::isfinite(o.release_lift_to_z) || std::isfinite(o.release_lift_m));
+    if (!move_mode && o.has_target_q && (extract_mode || peck_mode || tilt_mode)) {
+      runApproachMove();
+    }
     stage = "posture";
     if (lift_mode) {  // pipeline insert: out of the hole after the release, up with the peg, back to a start height
+      if (std::isfinite(o.release_width)) {
+        stage = "release";
+        franka::Gripper g_rel(argv[1]);
+        if (!g_rel.move(o.release_width, 0.1)) {
+          fail("lift: the fingers did not open to --release-width");
+        }
+        std::cout << "lift: opened fingers to " << o.release_width * 1e3 << " mm" << std::endl;
+        stage = "posture";
+      }
       double dz = std::isfinite(o.lift_to_z) ? o.lift_to_z - tip_before.translation().z() : o.lift_m;
       if (dz < -0.05 || dz > 0.3) {
         fail("lift: " + std::to_string(dz * 1e3) + " mm, outside [-50, 300] mm");
@@ -2300,6 +2463,9 @@ int main(int argc, char** argv) {
       extra.precision(10);
       extra << ",\n  \"method\": \"centre\",\n  \"contacts\": " << contacts << ",\n  \"touches\": [" << touches.str()
             << "]";
+      if (want_merged_release) {
+        doReleaseAndLift(extra);
+      }
       g_result_extra = extra.str();
       g_result_inserted = true;  // it started (and stays) in the hole
       stage = "done";
@@ -2641,6 +2807,9 @@ int main(int argc, char** argv) {
             << (first_tip.allFinite() ? std::to_string(first_tip.z()) : std::string("null"))
             << ", \"result\": " << jsonString(first_what) << "}"
             << ",\n  \"inserted_xy\": " << jsonVector(inserted_xy) << ",\n  \"pecks\": [" << pecks.str() << "]";
+      if (inserted && want_merged_release) {
+        doReleaseAndLift(extra);
+      }
       g_result_extra = extra.str();
       stage = "done";
       std::cout << "peck: " << (inserted ? "inserted" : "not inserted") << " after " << tried << " of "
@@ -3067,6 +3236,21 @@ int main(int argc, char** argv) {
     stage = "run";
     result_start = result_end = start_p;
     robot.control(callback, true, o.cutoff_hz);
+    if (tilt_mode && want_merged_release && tilt) {
+      bool tilt_inserted = false;
+      for (int oc : tilt->outcomes()) {
+        if (oc == tilt_slide::kInserted) {
+          tilt_inserted = true;
+          break;
+        }
+      }
+      if (tilt_inserted) {
+        std::ostringstream rel_extra;
+        rel_extra.precision(10);
+        doReleaseAndLift(rel_extra);
+        g_result_extra += rel_extra.str();
+      }
+    }
     stage = "done";
     if (tilt_mode && o.tilt.probe_only) {
       // Back to the start joint angles with the internal controller: up 10 mm, across, down. The torque

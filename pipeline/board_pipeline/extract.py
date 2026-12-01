@@ -219,14 +219,17 @@ def put_back(cfg, s: dict, out: Path, result: dict, tool, dq, gate: dict, k: int
 
 
 def run(session, args, probe_target, record: dict | None = None, here: bool = False,
-        restart_launch: bool = True) -> dict:
+        restart_launch: bool = True, holes_override: dict | None = None,
+        settings_override: dict | None = None) -> dict:
     """Pull the peg out of args.hole. record: insert's release record of that hole (else the vision hole). here: the
     arm is already over the peg (no ROS approach; robot.launch may be stopped). Returns {"ok", "peg" ("hand",
     "hole", "unknown"), "out", "result", "error"}."""
     cfg = session.cfg
     s, e = insert.settings(cfg), settings(cfg)
+    if settings_override:
+        s = {**s, **settings_override}
     gate = e.get("grasp_gate") or {}
-    holes = load_yaml(cfg.path(cfg["holes"]))["holes"]
+    holes = holes_override if holes_override is not None else load_yaml(cfg.path(cfg["holes"]))["holes"]
     if args.hole not in holes:
         raise PipelineError(f"unknown hole {args.hole!r}; `pipeline holes` lists them")
     shape = holes[args.hole]["shape"]
@@ -275,11 +278,13 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
     else:
         pose = np.eye(4)
         pose[:3, :3] = r_approach
-        pose[:3, 3] = (board @ np.r_[tool.point, data["board_surface_z_m"], 1.0])[:3]
+        surface_z = float(holes[args.hole].get("z_m", data["board_surface_z_m"]))
+        pose[:3, 3] = (board @ np.r_[tool.point, surface_z, 1.0])[:3]
         board_z = float(pose[2, 3])
         vision_z = board_z
         top_guess = board_z
-        where = "the vision hole" + (" (the mirrored CAD seat)" if mirror else "")
+        where = "the feeder socket" if holes[args.hole].get("feeder") else (
+            "the vision hole" + (" (the mirrored CAD seat)" if mirror else ""))
     hover_z = top_guess + float(e["hover_mm"]) / 1000.0
     if e.get("min_hover_above_board_mm") is not None:
         hover_z = max(hover_z, board_z + float(e["min_hover_above_board_mm"]) / 1000.0)
@@ -350,17 +355,25 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
 
     use_libfranka_travel = (not here and s.get("travel", "libfranka") == "libfranka"
                             and insert.extract_ik_seed(probe_argv) is not None)
+    merge_approach = bool(use_libfranka_travel and s.get("merge_fci", False))
+    approach_args: list[str] = []
+    if merge_approach:
+        seed = insert.extract_ik_seed(probe_argv)
+        t_z = vision_z + (hand_travel if hand_travel is not None else float(e["approach_height_mm"]) / 1000.0)
+        approach_args = ["--target-q", *(f"{v:.8f}" for v in seed),
+                         "--travel-z", f"{t_z:.6f}", "--target-z", f"{t_z:.6f}"]
+    first_argv = [*argv, *approach_args] if merge_approach else argv
     if args.dry_run:
-        if use_libfranka_travel:
+        if use_libfranka_travel and not merge_approach:
             seed = insert.extract_ik_seed(probe_argv)
             t_z = vision_z + (hand_travel if hand_travel is not None else float(e["approach_height_mm"]) / 1000.0)
             if not insert.move_to_hole(cfg, s, out, seed, "dry_move", travel_z=t_z, target_z=t_z,
                                        tool=tool, dq=dq, dry_run=True):
                 shutil.rmtree(out, ignore_errors=True)
                 raise PipelineError("peg_search move refused the options (above)")
-        elif probe_argv is not None and ros.controller_states(cfg):
+        elif not use_libfranka_travel and probe_argv is not None and ros.controller_states(cfg):
             ros.rosrun(cfg, "panda_calibration", "probe_board", *probe_argv, "--dry-run")
-        code = insert.peg_search(cfg, s, out, [*argv, "--dry-run"])
+        code = insert.peg_search(cfg, s, out, [*first_argv, "--dry-run"])
         shutil.rmtree(out, ignore_errors=True)
         if code != 0:
             raise PipelineError("peg_search refused the options (above)")
@@ -373,12 +386,16 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
         "source": "release" if record else "vision", "record": record, "mirrored_seat": mirror,
         "grasp_pose": pose.tolist(), "board_z_m": board_z, "hover_z_m": hover_z, "min_z_m": min_z,
         "open_width_mm": open_width, "grasp_width_mm": grasp_width, "settings": e,
-        "joint_offsets_rad": dq, "peg_search": [str(v) for v in argv]}, sort_keys=False))
+        "joint_offsets_rad": dq, "peg_search": [str(v) for v in first_argv]}, sort_keys=False))
     insert.robot_session_dir(cfg, s)
     outcome = {"ok": False, "peg": "hole", "out": out, "result": None, "error": None}
     try:
         if not here:
-            if use_libfranka_travel:
+            if merge_approach:
+                if insert.launch_running(cfg, s):
+                    insert.stop_launch(cfg, s)
+                print("\n== extract (merged approach + grasp + pull: 1 FCI connection) ==", flush=True)
+            elif use_libfranka_travel:
                 if insert.launch_running(cfg, s):
                     insert.stop_launch(cfg, s)
                 print("\n== move: over the peg (peg_search move) ==", flush=True)
@@ -410,7 +427,7 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
                   flush=True)
             outcome["attempts"] = k
             open_width_used = attempt_open_width
-            code = insert.peg_search(cfg, s, out, argv if k == 1 else extract_argv(pose, name, open_width_used))
+            code = insert.peg_search(cfg, s, out, first_argv if k == 1 else extract_argv(pose, name, open_width_used))
             result_file = out / f"{name}.json"
             result = json.loads(result_file.read_text()) if result_file.exists() else \
                 {"ok": False, "stage": "unknown", "error": f"peg_search exited {code} without a result"}
