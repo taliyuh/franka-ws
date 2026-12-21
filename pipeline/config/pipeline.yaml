@@ -441,6 +441,11 @@ insert:
   contact_abort_torque_nm: null
   contact_abort_force_n: null
   contact_options: []
+  # Path-yaw RL policy (tools/export_path_policy.py, 2026-12-21; insert --path-policy): a table relative to pipeline/
+  # of per-hole slide direction (non-round: its leads replace tilt_leads.yaml's; round: a base direction, no random
+  # slide) and corner-in start_in_hole_m (over hole_overrides'). Holes not in it: today's path. null / off: none.
+  # config/path_policy_rl2_s0_34.yaml: rl_manip path_yaw stage-2 rl2_s0 iteration 34 at 1.25 mm (sim only).
+  path_policy: null
 
 # pipeline extract (board_pipeline/extract.py, 2026-11-23): pull a peg out of a hole with the empty hand
 # (pipeline/robot_session peg_search extract). The fingers' README: the roof on the peg top (3-5 N) sets the grasp

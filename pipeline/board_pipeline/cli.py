@@ -689,6 +689,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="policy_v3 file relative to pipeline/robot_session (default insert.contact_policy)")
     p.add_argument("--abort-torque", type=float, metavar="NM", default=None,
                    help="contact-mode 10 ms mean torque abort in Nm (default 5.0)")
+    p.add_argument("--path-policy", metavar="FILE", default=None,
+                   help="path-yaw RL policy table relative to pipeline/ (tools/export_path_policy.py; default "
+                        "insert.path_policy; off: none): this hole's slide direction and corner-in start")
     p.add_argument("--no-release", action="store_true",
                    help="inserted: keep the peg held in the hole (skip centre/release/lift; useful for F1/F2/F3 gates)")
     p.add_argument("--dry-run", action="store_true",
@@ -744,6 +747,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="policy_v3 file relative to pipeline/robot_session")
     c.add_argument("--abort-torque", type=float, metavar="NM", default=None,
                    help="contact-mode 10 ms mean torque abort in Nm (default 5.0)")
+    c.add_argument("--path-policy", metavar="FILE", default=None,
+                   help="every insert's --path-policy (path-yaw RL table relative to pipeline/)")
     c.add_argument("--dry-run", action="store_true", help="list the inserts left; no motion")
     csub.add_parser("status", help="where the pegs are, and the results so far")
     c = csub.add_parser("peg", help="tell the campaign where a peg is (after moving it by hand, or a stop)")

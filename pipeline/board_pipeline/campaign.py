@@ -380,6 +380,7 @@ def _insert_args(args, hole: str, park: bool = False, no_board_correction_holes=
                            corner_in=getattr(args, "corner_in", None),
                            contact_mode=getattr(args, "contact_mode", None),
                            contact_policy=getattr(args, "contact_policy", None),
+                           path_policy=getattr(args, "path_policy", None),
                            abort_torque=getattr(args, "abort_torque", None),
                            no_release=False)
 

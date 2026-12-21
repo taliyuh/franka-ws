@@ -156,6 +156,30 @@ def round_lead(entry: dict, preferred_deg: float) -> tuple[dict, float]:
     return entry["leads"][0], math.radians(preferred_deg)
 
 
+def path_policy(cfg: Config, s: dict, args, hole: str) -> tuple[str | None, dict | None]:
+    """insert --path-policy / insert.path_policy (tools/export_path_policy.py, 2026-12-21): a path-yaw RL policy's
+    per-hole path. (file as given, its entry for the hole) or (None, None): none set ("off" / null) or the hole not in it
+    (today's path; noted). The entry: start_in_hole_m (the corner-in start), leads (non-round: these replace
+    tilt_leads.yaml's) or slide_dir_base_deg (round: the base slide direction, no random one); push_scale recorded only."""
+    raw = getattr(args, "path_policy", None)
+    if raw is None:
+        raw = s.get("path_policy")
+    if raw in (None, "", "off", "none"):
+        return None, None
+    path = Path(raw)
+    if not path.is_absolute():
+        path = cfg.workspace / "pipeline" / path
+    if not path.exists():
+        raise PipelineError(f"path policy not found: {path}")
+    entry = (load_yaml(path).get("holes") or {}).get(hole)
+    if entry is None:
+        print(f"path policy {raw}: no entry for {hole}; today's path")
+        return None, None
+    if entry.get("dips") is False:
+        raise PipelineError(f"path policy {raw}: {hole}'s lead never dips at its direction; not moving")
+    return str(raw), entry
+
+
 def search_tilt_deg(s: dict) -> float:
     """The tilt search's tilt (peg_search_options --tilt-deg, 4 deg when absent)."""
     opts = [str(v) for v in s.get("peg_search_options") or []]
@@ -1614,6 +1638,9 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
     if override:
         s = {**s, **override}
         print(f"insert: {args.hole} overrides (insert.hole_overrides): {override}")
+    policy_name, policy = path_policy(cfg, s, args, args.hole)
+    if policy is not None and policy.get("start_in_hole_m") is not None:
+        s = {**s, "start_in_hole_m": float(policy["start_in_hole_m"])}
     holes = holes_override if holes_override is not None else load_yaml(cfg.path(cfg["holes"]))["holes"]
     if args.hole not in holes:
         raise PipelineError(f"unknown hole {args.hole!r}; `pipeline holes` lists them")
@@ -1677,8 +1704,24 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
     table_name, entry = hole_leads(cfg, holes, args.hole)
     shape = holes[args.hole]["shape"]
     preferred = args.slide_dir if args.slide_dir is not None else float(s["slide_dir_base_deg"])
-    error_m = search_error(s, entry)
     group = (s.get("lead_group") or {}).get(shape)
+    if policy is not None:
+        what = [f"corner-in {float(policy['start_in_hole_m']) * 1e3:.2f} mm"] if "start_in_hole_m" in policy else []
+        if policy.get("leads"):  # the policy's commanded slide direction only, no lead_group
+            entry = {**entry, "leads": policy["leads"], "error_m": float(policy.get("error_m", entry["error_m"]))}
+            group = None  # table_name stays the hole's (free_m, clearance lookups); plan.yaml path_policy records it
+            what.insert(0, f"hole-frame slide {float(policy['yaw_hole_deg']):g} deg")
+        if shape == "round" and policy.get("slide_dir_base_deg") is not None:
+            if args.slide_dir is None:
+                preferred = float(policy["slide_dir_base_deg"])
+                what.insert(0, f"base slide {preferred:g} deg (no random slide)")
+            else:
+                what.insert(0, f"base slide {preferred:g} deg from --slide-dir (the policy's "
+                               f"{float(policy['slide_dir_base_deg']):g} not used)")
+        if policy.get("push_scale") is not None:
+            what.append(f"funnel push x{float(policy['push_scale']):.2f} not applied (no robot counterpart)")
+        print(f"path policy {policy_name}: {args.hole}: {'; '.join(what)}")
+    error_m = search_error(s, entry)
     if group is not None:  # insert.lead_group: this shape's leads of that group only (the L-shape's outer corner: 1)
         chosen = [l for l in entry["leads"] if int(l.get("group", 0)) == int(group)]
         if not chosen:
@@ -1690,7 +1733,8 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
     candidates = [(sized_lead(l, float(entry["error_m"]), error_m, lag_margin_m=lag_margin), sl) for l, sl in candidates]
     lead, slide = candidates[0]
     slide_note = None
-    if shape == "round" and args.slide_dir is None and s.get("round_slide_random", True):
+    if shape == "round" and args.slide_dir is None and s.get("round_slide_random", True) and \
+            not (policy is not None and policy.get("slide_dir_base_deg") is not None):
         slide, slide_note = random_round_slide(extract_ik_seed(probe_argv), tool.tip_offset, hole_base[:3], lead,
                                                slide, s, error_m)
         candidates = [(lead, slide)]
@@ -1994,6 +2038,8 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
             "board_height": {"touches": n_touches, "z_hole_predicted_m": z_hole_pred, "z_vision_hole_m": z_vision_hole,
                              "model": hmodel},
             **({"contact_mode": contact["mode"], "contact_policy": contact["policy"]} if contact is not None else {}),
+            **({"path_policy": {"file": policy_name, **{k: v for k, v in policy.items() if k != "leads"}}}
+               if policy is not None else {}),
             **({"spiral": {k: v for k, v in sp_plan.items() if k != "args"}} if sp_plan is not None else {}),
             "peg_search": [str(v) for v in (drop_argv if method in ("plunge", "spiral") else peck_argv if method == "peck"
                                             else common)],
