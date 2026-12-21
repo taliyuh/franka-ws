@@ -196,6 +196,28 @@ insert:
                  # the moves between pecks start with the contact's force and the estimate's 10-20 N jump
                  --posture-max-force-change, "45"]
   attempts: 5
+  # method spiral (`pipeline insert --method spiral`; peg_search spiral, robot_session/controller/spiral_search.h): the
+  # classic upright spiral search, the simulation's baseline (peg_board_env/path_yaw/spiral.py, 2026-12-21). No plunge:
+  # no board touch once any run touched this board pose (the height model's board, ~0.1-0.3 mm off, is well inside
+  # the spiral's own 1.5 mm contact window; a fresh `pipeline locate`: the 3 touches), then ONE run of at most timeout_s (the
+  # simulation's episode; no further attempts): descend at the hole as vision has it, press, spiral out to the radius and
+  # back in, ..., each pass at the next yaw offset 0, +yaw_step_deg, -yaw_step_deg; a local drop is a capture and the
+  # tilt search's insertion hold presses it in (12 N, xy and yaw floating, a yaw wiggle when stalled, back to the
+  # spiral after 3 s stalled). Pitch = pitch_factor x the hole's radial gap (clearance / 2), radius = radius_factor x
+  # error_m. One pass out to 3 mm at 0.1 mm pitch and 5 mm/s takes 57 s. Robot only: the hold's force ramps in over
+  # 0.5 s, and a buzz guard drops the press when the wrist rings (~37 Hz at 11 N, 2026-12-21; spiral_search.h).
+  # options: more peg_search --spiral-* options.
+  spiral:
+    # Frozen 2026-12-21 13:20 by the simulation's tuning rule (path_yaw/spiral.py; highest mean success over the ten
+    # holes, ties: shorter time): 5 mm/s, pitch 1.0 x the gap, full press (61.3 %, 27.5 s; 10 mm/s at 1.5 x tied on
+    # success, 0.2 s slower; full press beat half at every speed and pitch).
+    speed_m_s: 0.005
+    pitch_factor: 1.0
+    press_scale: 1.0      # 6 N on the z spring + 5 N feed-forward = 11 N (the buzz guard lowers it on the robot)
+    radius_factor: 1.5
+    yaw_step_deg: 0.67    # 2/3 x the told 1 deg peg yaw error
+    timeout_s: 60.0
+    options: []
   # Found holes and the board correction (board_pipeline/holefit.py, 2026-11-21). Inserted: before the release the
   # peg touches the hole walls in centre_touches directions (peg_search centre: internal joint position controller,
   # 1 mm/s, stop on a 5 N fast force change or the tip 0.3 mm held back; centre_options adds peg_search options),

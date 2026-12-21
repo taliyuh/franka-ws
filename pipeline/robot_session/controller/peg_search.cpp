@@ -6,6 +6,10 @@
 //              | --start-above-hole | --hole-xy <x> <y> [--located-xy <x> <y>]] [--board-plane <x> <y> <z> <gx> <gy>]
 //              [--plunge <board z>] [--board-z <vision board z>] [--lift-at-end] [--result <file.json>] [--yes]
 //              [options]   (pipeline insert)
+//   peg_search <robot-ip> spiral <log.csv> --approach <m> --spiral-pitch <m> --spiral-radius <m> [--hole-xy <x> <y>]
+//              (--board-plane <x> <y> <z> <gx> <gy> | --board-z <z>) [--spiral-speed <m/s>] [--spiral-press-scale <s>]
+//              [--lift-at-end] [--result <file.json>] [--yes] [options]   the classic upright spiral search
+//              (spiral_search.h; the simulation's path_yaw/spiral.py baseline), pipeline insert --method spiral
 //   peg_search <robot-ip> level <log.csv>   rotate the peg about its tip until it points straight down
 //   peg_search <robot-ip> lift <log.csv> [--lift-m 0.15] [--yes]   the tip straight up (down if negative; internal
 //              joint controller)
@@ -103,6 +107,7 @@
 #include "arm_angle.h"
 #include "contact_trial.h"
 #include "policy_episode.h"
+#include "spiral_search.h"
 #include "tilt_slide.h"
 
 namespace {
@@ -302,6 +307,9 @@ struct Options {
   // (contact_robot.h) instead of tilt_slide's funnel / hold; its runtime flags and --trial-dir (contact_trial.h).
   contact::TrialOptions contact;
   tilt_slide::Config tilt;  // tilt-slide mode; press, insert depth, move speed and stiffness set from above
+  // spiral mode (spiral_search.h): its --spiral-* options; the start, board, insert depth, stiffness, force sign, bias
+  // limit and lift settings from the shared options (copied after parsing).
+  spiral_search::Config spiral;
 };
 
 struct Waypoint {
@@ -697,10 +705,70 @@ Options parseOptions(int argc, char** argv) {
         fail("--pattern must be spiral or lines");
       }
       o.tilt.spiral = pattern == "spiral";
-    } else if (arg == "--spiral-pitch") {
-      o.tilt.spiral_pitch = std::stod(next());
+    } else if (arg == "--spiral-pitch") {  // tilt-slide's spiral pattern and the spiral mode
+      o.tilt.spiral_pitch = o.spiral.pitch = std::stod(next());
     } else if (arg == "--spiral-radius") {
-      o.tilt.spiral_radius = std::stod(next());
+      o.tilt.spiral_radius = o.spiral.radius = std::stod(next());
+    } else if (arg == "--spiral-speed") {  // spiral mode (spiral_search.h): m/s along the spiral
+      o.spiral.speed = std::stod(next());
+    } else if (arg == "--spiral-press") {  // N over the z stiffness (the z target below the tip)
+      o.spiral.press = std::stod(next());
+    } else if (arg == "--spiral-feed-forward") {  // N down
+      o.spiral.feed_forward = std::stod(next());
+    } else if (arg == "--spiral-press-scale") {  // the search's press and feed-forward x this (the hold presses fully)
+      o.spiral.press_scale = std::stod(next());
+    } else if (arg == "--spiral-yaw-step-deg") {  // the passes' yaw offsets 0, +, -
+      o.spiral.yaw_step_deg = std::stod(next());
+    } else if (arg == "--spiral-timeout") {  // s from the descent's start
+      o.spiral.timeout = std::stod(next());
+    } else if (arg == "--spiral-max-rate") {  // rad/s
+      o.spiral.max_rate = std::stod(next());
+    } else if (arg == "--spiral-descend-speed") {
+      o.spiral.descend_speed = std::stod(next());
+    } else if (arg == "--spiral-board-window") {  // m above the expected board: a stop there is the board
+      o.spiral.board_window = std::stod(next());
+    } else if (arg == "--spiral-fall-depth") {  // m below the expected board in the descent: straight into the hole
+      o.spiral.fall_depth = std::stod(next());
+    } else if (arg == "--spiral-drop") {  // m: capture on a local drop of this much ...
+      o.spiral.drop = std::stod(next());
+    } else if (arg == "--spiral-drop-window") {  // ... within this many s
+      o.spiral.drop_window = std::stod(next());
+    } else if (arg == "--spiral-guard-depth") {  // m below the contact height: captured too
+      o.spiral.guard_depth = std::stod(next());
+    } else if (arg == "--spiral-hold-force") {  // N, the insertion hold's push
+      o.spiral.hold_force = std::stod(next());
+    } else if (arg == "--spiral-stall") {  // s without stall progress in the hold: back to the spiral
+      o.spiral.stall_s = std::stod(next());
+    } else if (arg == "--spiral-wiggle-after") {  // s without progress in the hold: the yaw wiggle
+      o.spiral.wiggle_after_s = std::stod(next());
+    } else if (arg == "--spiral-wiggle-amp-deg") {  // the measured yaw's swing (0: no wiggle)
+      o.spiral.wiggle_amp_deg = std::stod(next());
+    } else if (arg == "--spiral-wiggle-hz") {
+      o.spiral.wiggle_hz = std::stod(next());
+    } else if (arg == "--spiral-comp-gain") {  // 1/s, the friction compensation (0: none)
+      o.spiral.comp_gain = std::stod(next());
+    } else if (arg == "--spiral-comp-max") {  // m
+      o.spiral.comp_max = std::stod(next());
+    } else if (arg == "--spiral-yaw-breakaway") {  // Nm, joint 7's stiction (the wiggle's largest extra amplitude)
+      o.spiral.yaw_breakaway = std::stod(next());
+    } else if (arg == "--spiral-yaw-torque") {  // Nm, a pass's yaw target lead at most
+      o.spiral.yaw_torque = std::stod(next());
+    } else if (arg == "--spiral-yaw-gain") {  // 1/s, a pass's yaw integrator (0: open loop, the offset alone)
+      o.spiral.yaw_gain = std::stod(next());
+    } else if (arg == "--spiral-board-window-high") {  // m above the expected board: a stop pressing >= the contact force
+      o.spiral.board_window_high = std::stod(next());
+    } else if (arg == "--spiral-contact-force") {  // N, that press (the force estimate, tared)
+      o.spiral.contact_force = std::stod(next());
+    } else if (arg == "--spiral-hold-ramp") {  // s, the hold's force from the press's feed-forward to the hold force
+      o.spiral.hold_ramp = std::stod(next());
+    } else if (arg == "--spiral-buzz-rms") {  // rad/s, the buzz guard's tilt-rate RMS (0: off; spiral_search.h)
+      o.spiral.buzz_rms = std::stod(next());
+    } else if (arg == "--spiral-buzz-drop") {  // the press's scale right after a buzz
+      o.spiral.buzz_drop = std::stod(next());
+    } else if (arg == "--spiral-buzz-min-cap") {  // the lowest the buzzes cap the press at
+      o.spiral.buzz_min_cap = std::stod(next());
+    } else if (arg == "--spiral-hold-level") {  // the hold's tilt integrator (tilt_slide.h's) instead of fixed upright
+      o.spiral.hold_level = true;
     } else if (arg == "--plane-memory") {
       o.tilt.plane_memory = std::stod(next());
     } else if (arg == "--funnel-time") {
@@ -881,6 +949,24 @@ Options parseOptions(int argc, char** argv) {
   o.tilt.lift_tolerance = o.lift_tolerance;
   o.tilt.lift_timeout = o.lift_timeout;
   o.tilt.force_sign = o.episode.force_sign;
+  o.spiral.approach = o.tilt.approach;
+  o.spiral.has_hole_xy = o.tilt.has_hole_xy;
+  o.spiral.hole_xy = o.tilt.hole_xy;
+  o.spiral.has_board_plane = o.tilt.has_board_plane;
+  o.spiral.plane_point = o.tilt.plane_point;
+  o.spiral.plane_slope = o.tilt.plane_slope;
+  o.spiral.board_z = o.tilt.board_z_hint;
+  o.spiral.insert_depth = o.insert_depth;
+  o.spiral.move_speed = o.move_speed;
+  o.spiral.z_stiffness = o.stiffness(2);
+  o.spiral.lateral_stiffness = std::min(o.stiffness(0), o.stiffness(1));
+  o.spiral.yaw_stiffness = o.stiffness(5);
+  o.spiral.force_sign = o.episode.force_sign;
+  o.spiral.max_bias = o.tilt.max_bias;
+  o.spiral.lift_at_end = o.tilt.lift_at_end;
+  o.spiral.lift_tolerance = o.lift_tolerance;
+  o.spiral.lift_timeout = o.lift_timeout;
+  o.spiral.max_move_force = o.tilt.max_move_force;
   o.episode.from_hole_depth = o.tilt.hole_depth;
   o.episode.lift_timeout = o.lift_timeout;
   if (o.contact.enabled()) {
@@ -1131,7 +1217,8 @@ std::string g_result_extra;
 bool g_result_inserted = false;
 
 void writeResult(const std::string& path, const tilt_slide::TiltSlide* tilt, const std::string& stage,
-                 const std::string& error, const Eigen::Vector3d& start_p, const Eigen::Vector3d& end_p) {
+                 const std::string& error, const Eigen::Vector3d& start_p, const Eigen::Vector3d& end_p,
+                 const spiral_search::SpiralSearch* spiral = nullptr) {
   if (path.empty()) {
     return;
   }
@@ -1152,7 +1239,42 @@ void writeResult(const std::string& path, const tilt_slide::TiltSlide* tilt, con
       file << (i ? ", " : "") << jsonString(tilt_slide::outcomeName(tilt->outcomes()[i]));
     }
   }
+  if (spiral != nullptr && spiral->outcome() != tilt_slide::kRunning) {
+    inserted = inserted || spiral->outcome() == tilt_slide::kInserted;
+    file << jsonString(tilt_slide::outcomeName(spiral->outcome()));
+  }
   file << "],\n  \"inserted\": " << (inserted ? "true" : "false");
+  if (spiral != nullptr) {  // spiral mode: its belief (the pipeline's tilt fields where they mean the same) and counts
+    const Eigen::Vector2d g = spiral->planeSlope();
+    file << ",\n  \"method\": \"spiral\",\n  \"expected_hole\": " << jsonVector(spiral->expectedHole())
+         << ",\n  \"hold_xy\": " << (spiral->held() ? jsonVector(spiral->holdXy()) : "null")
+         << ",\n  \"dip_lead\": null,\n  \"plunge\": \"none\"";
+    if (end_p.allFinite()) {
+      const double z = spiral->boardAt(end_p.head<2>());
+      file << ",\n  \"plane\": {\"point\": " << jsonVector(Eigen::Vector3d(end_p.x(), end_p.y(), z))
+           << ", \"slope\": " << jsonVector(g) << "}"
+           << ",\n  \"end_above_board\": " << end_p.z() - z;
+    } else {
+      file << ",\n  \"plane\": null,\n  \"end_above_board\": null";
+    }
+    file << ",\n  \"contact_z\": " << (spiral->contacted() ? jsonNumber(spiral->contactZ()) : "null")
+         << ",\n  \"contact_s\": " << jsonNumber(spiral->contactTime())
+         << ",\n  \"first_capture_s\": " << jsonNumber(spiral->firstCaptureTime())
+         << ",\n  \"insert_s\": " << jsonNumber(spiral->insertTime())
+         << ",\n  \"captures\": " << spiral->captures() << ",\n  \"stalls\": " << spiral->stalls()
+         << ",\n  \"lost\": " << spiral->losts() << ",\n  \"passes\": " << spiral->passes()
+         << ",\n  \"wiggles\": " << spiral->wiggles()
+         << ",\n  \"wiggle_amp_deg\": " << jsonNumber(spiral->wiggleAmplitude() * 180.0 / M_PI)
+         << ",\n  \"radius_reached_m\": " << jsonNumber(spiral->radiusReached())
+         << ",\n  \"mean_lag_m\": " << jsonNumber(spiral->meanLag())
+         << ",\n  \"comp_m\": " << jsonVector(spiral->comp())
+         << ",\n  \"yaw_peak_deg\": " << jsonNumber(spiral->yawPeakOffset() * 180.0 / M_PI)
+         << ",\n  \"bias_n\": " << jsonNumber(spiral->bias())
+         << ",\n  \"board_shift_m\": " << jsonNumber(spiral->boardShift())
+         << ",\n  \"buzzes\": " << spiral->buzzes() << ",\n  \"press_cap\": " << jsonNumber(spiral->buzzCap())
+         << ",\n  \"hold_cap\": " << jsonNumber(spiral->holdCap())
+         << ",\n  \"buzz_rms_peak\": " << jsonNumber(spiral->buzzRmsPeak());
+  }
   if (tilt != nullptr) {
     file << ",\n  \"expected_hole\": " << jsonVector(tilt->expectedHole().head<2>())
          << ",\n  \"slide_dir\": " << jsonVector(tilt->slideDir().head<2>())
@@ -1191,6 +1313,7 @@ int main(int argc, char** argv) {
   std::string result_path;
   std::string stage = "options";
   std::unique_ptr<tilt_slide::TiltSlide> tilt;
+  std::unique_ptr<spiral_search::SpiralSearch> spiral;  // spiral mode
   std::unique_ptr<contact::Trial> trial;  // --contact-mode (kept outside the try block: the trial's files on failure too)
   double run_max_compute_us = 0.0;
   Eigen::Vector3d result_start = Eigen::Vector3d::Constant(std::nan(""));
@@ -1203,6 +1326,7 @@ int main(int argc, char** argv) {
     const Options o = parseOptions(argc, argv);
     result_path = o.result_path;
     const bool tilt_mode = std::string(argv[2]) == "tilt-slide";
+    const bool spiral_mode = std::string(argv[2]) == "spiral";
     const bool level_mode = std::string(argv[2]) == "level";
     const bool policy_mode = std::string(argv[2]) == "policy";
     const bool sign_mode = std::string(argv[2]) == "force-sign";
@@ -1211,10 +1335,10 @@ int main(int argc, char** argv) {
     const bool peck_mode = std::string(argv[2]) == "peck";
     const bool centre_mode = std::string(argv[2]) == "centre";
     const bool extract_mode = std::string(argv[2]) == "extract";
-    const bool scripted = tilt_mode || level_mode || policy_mode || sign_mode || lift_mode || move_mode || peck_mode ||
-                          centre_mode || extract_mode;  // no trajectory file
-    if ((tilt_mode || policy_mode || sign_mode) && (o.tcp != "tip" || o.law != "stiffness")) {
-      fail("tilt-slide, policy and force-sign need --tcp tip and --law stiffness (they work at the peg tip)");
+    const bool scripted = tilt_mode || spiral_mode || level_mode || policy_mode || sign_mode || lift_mode || move_mode ||
+                          peck_mode || centre_mode || extract_mode;  // no trajectory file
+    if ((tilt_mode || spiral_mode || policy_mode || sign_mode) && (o.tcp != "tip" || o.law != "stiffness")) {
+      fail("tilt-slide, spiral, policy and force-sign need --tcp tip and --law stiffness (they work at the peg tip)");
     }
     if (o.contact.enabled()) {
       if (!tilt_mode) {
@@ -1278,6 +1402,7 @@ int main(int argc, char** argv) {
                                                 (o.tilt.spiral_pitch * o.tilt.slide_speed)
                                           : 0.0;
     const double t_end = tilt_mode     ? 90.0 * o.tilt.lines + spiral_s
+                         : spiral_mode ? o.spiral.timeout + 60.0
                          : level_mode  ? 30.0
                          : policy_mode ? 60.0 + (o.episode.episode_steps > 0 ? o.episode.episode_steps
                                                                                : task->episode_steps) * task->policy_dt
@@ -1364,6 +1489,45 @@ int main(int argc, char** argv) {
         }
         std::cout << " mm, in that order" << std::endl;
       }
+    } else if (spiral_mode) {
+      // Options check only: a peg pointing straight down at the expected hole, half the approach above the board.
+      const Eigen::Vector2d xy = o.spiral.has_hole_xy ? o.spiral.hole_xy : Eigen::Vector2d::Zero();
+      const double board_check = o.spiral.has_board_plane
+                                     ? o.spiral.plane_point.z() + o.spiral.plane_slope.dot(xy - o.spiral.plane_point.head<2>())
+                                     : o.spiral.board_z;
+      spiral_search::SpiralSearch check(o.spiral,
+                                        Eigen::Vector3d(xy.x(), xy.y(), (std::isfinite(board_check) ? board_check : 0.0) +
+                                                                            0.5 * o.spiral.approach),
+                                        Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal());
+      const spiral_search::Config& c = o.spiral;
+      std::cout << "spiral: " << c.speed * 1e3 << " mm/s, pitch " << c.pitch * 1e3 << " mm out to " << c.radius * 1e3
+                << " mm (one pass " << M_PI * c.radius * c.radius / (c.pitch * c.speed) << " s), then back in, out, ...; "
+                << "yaw passes 0, +" << c.yaw_step_deg << ", -" << c.yaw_step_deg << " deg; timeout " << c.timeout
+                << " s; press " << c.press * c.press_scale << " N on the z spring (" << c.press << " x " << c.press_scale
+                << ") + " << c.feed_forward * c.press_scale << " N feed-forward; expected hole "
+                << (c.has_hole_xy ? "(" + std::to_string(c.hole_xy.x() * 1e3) + ", " + std::to_string(c.hole_xy.y() * 1e3) +
+                                        ") mm"
+                                  : std::string("under the start tip"))
+                << "; board " << (c.has_board_plane ? "the given plane" : "flat at --board-z") << " ("
+                << board_check * 1e3 << " mm at the hole), contact within " << c.board_window * 1e3
+                << " mm above it; approach " << c.approach * 1e3 << " mm" << std::endl;
+      std::cout << "spiral: capture on a " << c.drop * 1e3 << " mm drop within " << c.drop_window << " s or "
+                << c.guard_depth * 1e3 << " mm below the contact; hold " << c.hold_force
+                << " N, xy and yaw floating, back to the spiral after " << c.stall_s << " s stalled; yaw wiggle "
+                << c.wiggle_amp_deg << " deg (measured) at " << c.wiggle_hz << " Hz after " << c.wiggle_after_s
+                << " s; tilt " << (c.hold_level ? "the hold's integrator" : "fixed upright") << "; friction compensation "
+                << c.comp_gain << " /s up to " << c.comp_max * 1e3 << " mm; inserted " << c.insert_depth * 1e3
+                << " mm below the board" << (c.lift_at_end ? "; lift at the end" : "") << std::endl;
+      std::cout << "spiral (robot only): a stop up to " << c.board_window_high * 1e3 << " mm above the board pressing >= "
+                << c.contact_force << " N is the board too (the board then shifted there); the hold's force ramps over "
+                << c.hold_ramp << " s; buzz guard "
+                << (c.buzz_rms > 0.0 ? "at " + std::to_string(c.buzz_rms) + " rad/s tilt-rate RMS: the press drops to " +
+                                           std::to_string(c.buzz_drop) + " x, back over " +
+                                           std::to_string(c.buzz_recover) + " s to a cap lowered " +
+                                           std::to_string(c.buzz_cap_step) + " x a buzz (at least " +
+                                           std::to_string(c.buzz_min_cap) + ")"
+                                     : std::string("off"))
+                << std::endl;
     } else if (level_mode) {
       std::cout << "level: rotate about the tip at " << o.level_rate_deg << " deg/s until the peg axis is vertical"
                 << std::endl;
@@ -1538,10 +1702,11 @@ int main(int argc, char** argv) {
     const Vector7d joint_gain = o.nullspace_scale * full_joint_gain;
     const Vector7d joint_damping = (1.5 * 2.0 * full_joint_gain.array().sqrt()).matrix();
 
-    if (!o.result_path.empty() && !tilt_mode && !peck_mode && !centre_mode && !lift_mode && !move_mode && !extract_mode) {
-      fail("--result is for tilt-slide, peck, centre, lift, move and extract");
+    if (!o.result_path.empty() && !tilt_mode && !spiral_mode && !peck_mode && !centre_mode && !lift_mode && !move_mode &&
+        !extract_mode) {
+      fail("--result is for tilt-slide, spiral, peck, centre, lift, move and extract");
     }
-    if (o.min_grasp_width > 0.0 && (peck_mode || tilt_mode)) {
+    if (o.min_grasp_width > 0.0 && (peck_mode || tilt_mode || spiral_mode)) {
       franka::Gripper g_chk(argv[1]);
       const double w = g_chk.readOnce().width;
       if (w < o.min_grasp_width) {
@@ -1858,7 +2023,7 @@ int main(int argc, char** argv) {
     };
     const bool want_merged_release = std::isfinite(o.release_width) &&
                                      (std::isfinite(o.release_lift_to_z) || std::isfinite(o.release_lift_m));
-    if (!move_mode && o.has_target_q && (extract_mode || peck_mode || tilt_mode)) {
+    if (!move_mode && o.has_target_q && (extract_mode || peck_mode || tilt_mode || spiral_mode)) {
       runApproachMove();
     }
     stage = "posture";
@@ -3101,6 +3266,17 @@ int main(int argc, char** argv) {
       }
       tilt = std::make_unique<tilt_slide::TiltSlide>(tilt_config, start_p, start_rotation);
     }
+    if (spiral_mode) {  // built before the robot moves (it checks the real start)
+      spiral_search::Config spiral_config = o.spiral;
+      if (o.has_hole_tcp && spiral_config.has_hole_xy) {  // as tilt-slide's: --hole-xy is for the hole_tcp tip
+        const Eigen::Vector3d tcp(o.peg_axis_x, o.peg_axis_y, o.peg_tip_z);
+        const Eigen::Vector2d shift = (start_rotation * (tcp - o.hole_tcp)).head<2>();
+        spiral_config.hole_xy += shift;
+        std::cout << "--hole-tcp: hole xy shifted by (" << shift.x() * 1e3 << ", " << shift.y() * 1e3 << ") mm"
+                  << std::endl;
+      }
+      spiral = std::make_unique<spiral_search::SpiralSearch>(spiral_config, start_p, start_rotation);
+    }
     // --contact-mode: the episode's controller at the real start (the lead check, header.json).
     contact::ContactRobot* contact_robot = nullptr;
     if (trial) {
@@ -3217,6 +3393,15 @@ int main(int argc, char** argv) {
         if (contact_cmd) {
           feed_forward = contact_cmd->feed_forward;  // the episode's, or its x / y ramp after the end
         }
+      } else if (spiral_mode) {
+        const tilt_slide::Command command = spiral->step(dt, p, transform.linear(), twist, ownWrench(state)(2));
+        p_d = command.p_d;
+        rotation_d = command.rotation_d;
+        twist_d = command.twist_d;
+        force = command.force;
+        tilt_phase = command.phase;
+        tilt_line = command.line;
+        tilt_finished = command.finished;
       } else if (phase == kFollow) {
         traj_time += dt;
         while (index + 1 < trajectory.size() && trajectory[index + 1].t <= traj_time) {
@@ -3411,8 +3596,8 @@ int main(int argc, char** argv) {
         sample.time = time;
         sample.unix_time = unixNow();
         sample.traj_time = traj_time;
-        sample.phase = (tilt_mode || policy_mode || sign_mode) ? tilt_phase : phase;
-        sample.segment = tilt_mode ? tilt_line : policy_mode ? policy_step : scripted ? 0 : trajectory[index].segment;
+        sample.phase = (tilt_mode || spiral_mode || policy_mode || sign_mode) ? tilt_phase : phase;
+        sample.segment = (tilt_mode || spiral_mode) ? tilt_line : policy_mode ? policy_step : scripted ? 0 : trajectory[index].segment;
         sample.psi = psi;
         sample.psi_d = psi_target;
         sample.press = force;
@@ -3460,9 +3645,9 @@ int main(int argc, char** argv) {
     stage = "run";
     result_start = result_end = start_p;
     robot.control(callback, true, o.cutoff_hz);
-    if (tilt_mode && want_merged_release && tilt) {
-      bool tilt_inserted = false;
-      for (int oc : tilt->outcomes()) {
+    if ((tilt_mode && want_merged_release && tilt) || (spiral_mode && want_merged_release && spiral)) {
+      bool tilt_inserted = spiral && spiral->outcome() == tilt_slide::kInserted;
+      for (int oc : tilt ? tilt->outcomes() : std::vector<int>{}) {
         if (oc == tilt_slide::kInserted) {
           tilt_inserted = true;
           break;
@@ -3514,6 +3699,25 @@ int main(int argc, char** argv) {
     } else if (sign_mode) {
       std::cout << "force-sign: pressing changed O_F_ext_hat_K z by " << sign->change() << " N -> --force-sign "
                 << sign->sign() << std::endl;
+    } else if (spiral_mode) {
+      const Eigen::Vector2d off = last_p.head<2>() - spiral->expectedHole();
+      std::cout << "spiral: " << tilt_slide::outcomeName(spiral->outcome())
+                << (spiral->outcome() == tilt_slide::kInserted ? " after " + std::to_string(spiral->insertTime()) + " s" : "")
+                << " (board contact after " << spiral->contactTime() << " s, first capture after "
+                << spiral->firstCaptureTime() << " s); captures " << spiral->captures() << ", stalls " << spiral->stalls()
+                << ", lost " << spiral->losts() << ", passes " << spiral->passes() << ", wiggles " << spiral->wiggles()
+                << " (amplitude target " << spiral->wiggleAmplitude() * 180.0 / M_PI << " deg); radius reached "
+                << spiral->radiusReached() * 1e3 << " mm, mean lag " << spiral->meanLag() * 1e3
+                << " mm, friction compensation (" << spiral->comp().x() * 1e3 << " along, " << spiral->comp().y() * 1e3
+                << " inward) mm; yaw peak " << spiral->yawPeakOffset() * 180.0 / M_PI << " deg; bias press "
+                << spiral->bias() << " N; board " << spiral->boardShift() * 1e3 << " mm above the expected; buzzes "
+                << spiral->buzzes() << " (press cap " << spiral->buzzCap() << ", hold cap " << spiral->holdCap()
+                << ", peak tilt-rate RMS " << spiral->buzzRmsPeak() << " rad/s)" << std::endl;
+      std::cout << "end: tip " << (spiral->boardAt(last_p.head<2>()) - last_p.z()) * 1e3 << " mm below the board, "
+                << off.norm() * 1e3 << " mm from the expected hole" << (spiral->held()
+                    ? "; last capture at (" + std::to_string(spiral->holdXy().x() * 1e3) + ", " +
+                          std::to_string(spiral->holdXy().y() * 1e3) + ") mm"
+                    : std::string()) << std::endl;
     } else if (tilt_mode) {
       std::cout << "tilt-slide lines:";
       for (int outcome : tilt->outcomes()) {
@@ -3545,12 +3749,12 @@ int main(int argc, char** argv) {
       }
     }
     writeLog(log_path, log, log_count);
-    writeResult(result_path, tilt.get(), stage, "", result_start, result_end);
+    writeResult(result_path, tilt.get(), stage, "", result_start, result_end, spiral.get());
     writeTrial(trial.get(), log, log_count, stage, "", tilt.get(), run_max_compute_us);
   } catch (const std::exception& ex) {
     std::cerr << ex.what() << std::endl;
     writeLog(log_path, log, log_count);
-    writeResult(result_path, tilt.get(), stage, ex.what(), result_start, result_end);
+    writeResult(result_path, tilt.get(), stage, ex.what(), result_start, result_end, spiral.get());
     writeTrial(trial.get(), log, log_count, stage, ex.what(), tilt.get(), run_max_compute_us);
     return 1;
   }

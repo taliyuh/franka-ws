@@ -278,7 +278,7 @@ def test_plunge_flow_keeps_its_plane_and_belief(tmp_path, monkeypatch):
     assert summary["plane"]["point"][2] == pytest.approx(0.0065)
     assert summary["belief"]["source"].startswith("hold that jammed")
     source = (PIPELINE / "board_pipeline" / "insert.py").read_text()
-    assert 'if method != "plunge":' in source  # run()'s finally leaves them
+    assert 'if method not in ("plunge", "spiral"):' in source  # run()'s finally leaves them
 
 
 # ---------------------------------------------------------------- peg_search accepts what insert builds

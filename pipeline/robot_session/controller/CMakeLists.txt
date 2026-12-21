@@ -29,6 +29,10 @@ target_link_libraries(policy_test Eigen3::Eigen Threads::Threads)
 add_executable(tilt_slide_test tilt_slide_test.cpp)
 target_link_libraries(tilt_slide_test Eigen3::Eigen)
 
+# The spiral search (spiral_search.h, the simulation's path_yaw/spiral.py baseline) against a toy plant: ./spiral_search_test
+add_executable(spiral_search_test spiral_search_test.cpp)
+target_link_libraries(spiral_search_test Eigen3::Eigen)
+
 # D3 contact episode (docs/rl_io_spec.md v2): the exported network vs its float64 reference rollouts,
 #   ./contact_parity_test ../policies/s1_vi_152.txt ../policies/s1_vi_152_reference.csv
 # the observation builder vs S2's rebuild of the robot's historical dips (sil/reallog_dump.py),

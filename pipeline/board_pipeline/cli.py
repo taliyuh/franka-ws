@@ -662,9 +662,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="aim at the board pose as calibrated, without the per-hole joint-offset shift")
     p.add_argument("--here", action="store_true",
                    help="skip the probe's approach: the tip is already within the approach above the board")
-    p.add_argument("--method", choices=["plunge", "peck", "tilt"],
+    p.add_argument("--method", choices=["plunge", "peck", "tilt", "spiral"],
                    help="plunge (default, insert.method): one position-controlled plunge, the board touched beside "
-                        "the hole, then the tilt search; peck: a grid of plunges; tilt: the tilt search only")
+                        "the hole, then the tilt search; peck: a grid of plunges; tilt: the tilt search only; spiral: "
+                        "the board touched (no plunge), then one upright spiral search run (insert.spiral)")
     p.add_argument("--touches", choices=["auto", "0", "1", "3"], default=None,
                    help="board touches after a plunge that did not insert (insert.board_touches): 3 the local plane; "
                         "1 this grasp's height on the board height model's slope; 0 the model only; auto 1 once the "
