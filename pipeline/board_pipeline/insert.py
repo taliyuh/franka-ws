@@ -710,6 +710,13 @@ def start_launch(cfg: Config, s: dict) -> Path | None:
     if launch_running(cfg, s):
         print("robot.launch is already running")
         return None
+    container = cfg["docker"]["container"]
+    if s.get("travel", "libfranka") == "libfranka":
+        insp = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", container],
+                              capture_output=True, text=True)
+        if insp.returncode != 0 or insp.stdout.strip().lower() != "true":
+            print(f"robot.launch: container {container} is not running; skipping restart")
+            return None
     stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
     log = cfg.workspace / "log" / "robot_launch" / f"{stamp}.log"  # log/ is colcon's (root): made in the container
     inner_log = shlex.quote(f"{cfg['docker']['workspace']}/log/robot_launch/{stamp}.log")
@@ -717,7 +724,7 @@ def start_launch(cfg: Config, s: dict) -> Path | None:
     timeline.event("robot_launch_start", log=log)
     inner = (f"mkdir -p {cfg['docker']['workspace']}/log/robot_launch && "
              f"{ros.ROS_SETUP.format(workspace=cfg['docker']['workspace'])} && exec {s['robot_launch']} > {inner_log} 2>&1")
-    subprocess.run(["docker", "exec", "-d", cfg["docker"]["container"], "bash", "-c", inner], check=True)
+    subprocess.run(["docker", "exec", "-d", container, "bash", "-c", inner], check=True)
     for i in range(120):
         subprocess.run(["sleep", "1"])
         if i >= 3 and not _running(cfg, s["robot_launch_match"]):

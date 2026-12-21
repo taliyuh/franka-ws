@@ -749,6 +749,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="contact-mode 10 ms mean torque abort in Nm (default 5.0)")
     c.add_argument("--path-policy", metavar="FILE", default=None,
                    help="every insert's --path-policy (path-yaw RL table relative to pipeline/)")
+    c.add_argument("--method", choices=["plunge", "peck", "tilt", "spiral"], default=None,
+                   help="every insert's --method (default insert.method; park always uses plunge)")
+    c.add_argument("--attempts", type=int, default=None,
+                   help="tilt-search attempts per insert (default insert.attempts)")
+    c.add_argument("--touches", choices=["auto", "0", "1", "3"], default=None,
+                   help="board touches per insert (default insert.board_touches)")
     c.add_argument("--dry-run", action="store_true", help="list the inserts left; no motion")
     csub.add_parser("status", help="where the pegs are, and the results so far")
     c = csub.add_parser("peg", help="tell the campaign where a peg is (after moving it by hand, or a stop)")

@@ -371,12 +371,24 @@ def test_insert(state: dict, round_num: int, shape: str, hole: str) -> dict | No
 
 def _insert_args(args, hole: str, park: bool = False, no_board_correction_holes=(),
                  attempts: int | None = None) -> SimpleNamespace:
-    return SimpleNamespace(hole=hole, attempts=attempts, height=None, tip_from=None, turn=0.0,
-                           no_joint_correction=False, slide_dir=None, pattern=None, search=None, method=None,
-                           touches=None,
+    if park:
+        return SimpleNamespace(hole=hole, attempts=None, height=None, tip_from=None, turn=0.0,
+                               no_joint_correction=False, slide_dir=None, pattern=None, search=None, method="plunge",
+                               touches=None,
+                               no_board_correction=bool(getattr(args, "no_board_correction", False)
+                                                        or hole in (no_board_correction_holes or ())),
+                               no_centre=True, no_record=True, here=False, dry_run=False,
+                               corner_in=None, contact_mode="b0", contact_policy=None,
+                               path_policy="off", abort_torque=None, no_release=False)
+    return SimpleNamespace(hole=hole,
+                           attempts=attempts if attempts is not None else getattr(args, "attempts", None),
+                           height=None, tip_from=None, turn=0.0,
+                           no_joint_correction=False, slide_dir=None, pattern=None, search=None,
+                           method=getattr(args, "method", None),
+                           touches=getattr(args, "touches", None),
                            no_board_correction=bool(getattr(args, "no_board_correction", False)
                                                     or hole in (no_board_correction_holes or ())),
-                           no_centre=park, no_record=park, here=False, dry_run=False,
+                           no_centre=False, no_record=False, here=False, dry_run=False,
                            corner_in=getattr(args, "corner_in", None),
                            contact_mode=getattr(args, "contact_mode", None),
                            contact_policy=getattr(args, "contact_policy", None),
@@ -483,7 +495,8 @@ def _insert(session, args, probe_target, state, shape, hole, role,
     save_state(session, state)
     started = time.monotonic()
     skip_corr = settings(cfg).get("no_board_correction_holes") or ()
-    ins_args = _insert_args(args, hole, park=(role in ("park", "regrasp_park")),
+    park = role in ("park", "regrasp_park")
+    ins_args = _insert_args(args, hole, park=park,
                             no_board_correction_holes=skip_corr, attempts=attempts)
     run_kw = {}
     if test is not None:

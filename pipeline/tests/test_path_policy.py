@@ -113,3 +113,84 @@ def test_corner_in_takes_the_policys_inset():
     s = dict(Config.template()["insert"], start_in_hole_m=TABLE["holes"]["rectangle_c0p2mm"]["start_in_hole_m"])
     depth, _ = insert.corner_in_plan(lead, s, 0.2, 0, shape="rectangle")
     assert depth == pytest.approx(0.00325)
+
+
+def test_geometric_table_matches_arm_e():
+    geo = yaml.safe_load((PIPELINE / "config" / "path_policy_geometric.yaml").read_text())
+    assert geo["policy"]["mode"] == "geometric"
+    expect = {
+        "rectangle_c0p2mm": 8.0, "rectangle_c1mm": 8.0,
+        "l_shape_c0p2mm": 102.0, "l_shape_c1mm": 98.0,
+        "triangle_c0p2mm": 12.0, "triangle_c1mm": 2.0,
+        "hexagon_c0p2mm": 0.0, "hexagon_c1mm": 0.0,
+    }
+    assert set(geo["holes"]) == set(expect)
+    s = dict(Config.template()["insert"])
+    for hole, yaw in expect.items():
+        e = geo["holes"][hole]
+        assert e["dips"] is True
+        assert "start_in_hole_m" not in e and "push_scale" not in e
+        assert len(e["leads"]) == 1
+        assert abs(math.remainder(e["yaw_hole_deg"] - yaw, 360.0)) < 0.01
+        shape = hole.rsplit("_", 1)[0]
+        clr = float(hole.rsplit("_c", 1)[1][:-2].replace("p", "."))
+        depth, _ = insert.corner_in_plan(e["leads"][0], s, clr, 0, shape=shape)
+        assert depth is not None and depth > 0.0
+
+
+def test_zero_touch_and_no_plunge_skip_drop(tmp_path, monkeypatch):
+    from board_pipeline import boardheight
+
+    def _run_hole(hole, no_plunge_max_clr):
+        cfg, session, probe_target = _setup_session(tmp_path / hole, hole)
+        cfg.data["insert"]["no_plunge_max_clearance_mm"] = no_plunge_max_clr
+        cfg.data["insert"]["board_touches"] = 0
+        cfg.data["insert"]["test_no_touch"] = True
+        boardheight.record(session.path, "r1", "rectangle", "sha-n",
+                           [[0.40, -0.05, 0.007]], [0.006])
+        boardheight.record(session.path, "r2", "rectangle", "sha-n",
+                           [[0.50, 0.05, 0.007]], [0.006])
+        called = []
+
+        def fake_peg_search(c, s, out, argv):
+            argv = list(map(str, argv))
+            called.append(argv[1])
+            res_name = Path(argv[argv.index("--result") + 1]).name
+            (out / res_name).write_text(json.dumps({"ok": True, "stage": "done", "inserted": True,
+                                                    "outcomes": ["inserted"]}))
+            return 0
+
+        monkeypatch.setattr(insert, "peg_search", fake_peg_search)
+        monkeypatch.setattr(insert, "launch_running", lambda c, s: False)
+        monkeypatch.setattr(insert, "open_hand", lambda *a: True)
+        monkeypatch.setattr(insert, "lift", lambda *a, **k: True)
+        monkeypatch.setattr(insert.ros, "controller_states", lambda c: {})
+        monkeypatch.setattr(insert.ros, "container_path", lambda c, p: f"/c/{Path(p).name}")
+        monkeypatch.setattr(insert.ros, "check_robot_ready", lambda c: None)
+        monkeypatch.setattr(insert.ros, "rosrun", lambda *a, **k: None)
+        args = SimpleNamespace(
+            hole=hole, attempts=None, height=None, tip_from=None, turn=0.0, no_joint_correction=True,
+            slide_dir=None, pattern=None, method=None, here=True, dry_run=False, no_board_correction=True,
+            no_centre=True, search=None, touches=None, corner_in=None, contact_mode=None, contact_policy=None,
+            abort_torque=None, no_release=True, path_policy=None)
+        insert.run(session, args, probe_target, restart_launch=False)
+        return called
+
+    assert _run_hole("rectangle_c1mm", 1.0) == ["tilt-slide"]
+    assert _run_hole("rectangle_c0p2mm", 1.0) == ["tilt-slide"]
+    assert _run_hole("rectangle_c3mm", 1.0) == ["peck"]
+
+
+def test_start_launch_skips_when_container_stopped(monkeypatch):
+    cfg = Config.template()
+    s = dict(cfg["insert"], travel="libfranka")
+    monkeypatch.setattr(insert, "launch_running", lambda c, s_: False)
+    seen = []
+
+    def fake_run(cmd, *args, **kwargs):
+        seen.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="false\n", stderr="")
+
+    monkeypatch.setattr(insert.subprocess, "run", fake_run)
+    assert insert.start_launch(cfg, s) is None
+    assert len(seen) == 1 and seen[0][:3] == ["docker", "inspect", "-f"]
