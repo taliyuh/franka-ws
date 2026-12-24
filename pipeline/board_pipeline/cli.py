@@ -12,24 +12,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-import yaml
 
-from board_pipeline import (campaign, diagnose, extract, eye_in_hand, grasp, insert, panda, ros, stationary, submission,
-                            timeline)
-from board_pipeline.config import SETUPS, Config, PipelineError, load_yaml
+from board_pipeline import campaign, extract, eye_in_hand, grasp, insert, panda, ros, submission, timeline
+from board_pipeline.config import Config, PipelineError, load_yaml
 from board_pipeline.session import (BOARD_POSE, CALIBRATION, REUSED, Context, Session,
                                     run_stage, step_status)
 
 STAGES = ("calibrate", "locate")
 LIMIT_WARNING_RAD = 0.1    # warn when a planned joint is this close to its limit
-
-
-def _module(setup: str):
-    return eye_in_hand if setup == "eye_in_hand" else stationary
-
-
-def _steps(setup: str, stage: str):
-    return _module(setup).make_steps(stage)
 
 
 def _holes(cfg: Config) -> dict:
@@ -39,19 +29,19 @@ def _holes(cfg: Config) -> dict:
 # ------------------------------------------------------------------ commands
 def cmd_new(cfg: Config, args) -> None:
     source = Session.open(cfg, args.calib_from) if args.calib_from else None
-    session = Session.create(cfg, args.setup, args.name, source)
-    print(f"created session {session.name} ({args.setup}) and made it current")
+    session = Session.create(cfg, args.name, source)
+    print(f"created session {session.name} and made it current")
     print(f"  {session.path}")
     if source:
         print(f"  calibration reused from {source.name}; next: `pipeline locate`")
     else:
-        print("  next: launch the robot and camera(s) in the container, then `pipeline calibrate`")
+        print("  next: launch the camera in the container, then `pipeline calibrate`")
 
 
 def cmd_use(cfg: Config, args) -> None:
     session = Session.open(cfg, args.name)
     session.make_current()
-    print(f"current session: {session.name} ({session.cfg.setup})")
+    print(f"current session: {session.name}")
 
 
 def cmd_sessions(cfg: Config, args) -> None:
@@ -60,24 +50,23 @@ def cmd_sessions(cfg: Config, args) -> None:
     found = sorted(p for p in cfg.sessions_dir.glob("*") if not p.is_symlink() and (p / "config.yaml").exists()) \
         if cfg.sessions_dir.exists() else []
     if not found:
-        print("no sessions yet; `pipeline new --setup eye_in_hand|stationary`")
+        print("no sessions yet; `pipeline new`")
     for path in found:
-        session = Session(path)
         products = [n for n in (CALIBRATION, BOARD_POSE) if (path / n).exists()]
         mark = "*" if path.name == current else " "
-        print(f"{mark} {path.name:32s} {session.cfg.setup:12s} {', '.join(products) or '-'}")
+        print(f"{mark} {path.name:32s} {', '.join(products) or '-'}")
 
 
 def cmd_status(cfg: Config, args) -> None:
     session = Session.open(cfg, args.session)
-    print(f"session {session.name}  setup {session.cfg.setup}\n  {session.path}")
+    print(f"session {session.name}\n  {session.path}")
     reused = session.path / REUSED
     for stage in STAGES:
         print(f"\n{stage}:")
         if stage == "calibrate" and reused.exists() and not (session.path / stage).exists():
             print(f"  calibration reused from {reused.read_text().strip()}")
             continue
-        for index, step in enumerate(_steps(session.cfg.setup, stage), 1):
+        for index, step in enumerate(eye_in_hand.make_steps(stage), 1):
             print(f"  {index}. {step.name:9s} {step_status(session.path / stage, index, step)}")
     print()
     for name in (CALIBRATION, BOARD_POSE):
@@ -93,15 +82,14 @@ def cmd_status(cfg: Config, args) -> None:
 
 def cmd_stage(cfg: Config, args) -> None:
     session = Session.open(cfg, args.session)
-    setup = session.cfg.setup
     if args.command == "locate" and not (session.path / CALIBRATION).exists():
         raise PipelineError(f"{session.name} has no {CALIBRATION}; run `pipeline calibrate`, or start "
-                            "a session with `pipeline new --setup ... --calib-from <session>`")
+                            "a session with `pipeline new --calib-from <session>`")
     if args.command == "calibrate":
         stale = ("locate", CALIBRATION, BOARD_POSE, "targets", REUSED)
     else:
         stale = (BOARD_POSE, "targets")
-    print(f"session {session.name} ({setup})")
+    print(f"session {session.name}")
     _base_calibration_note(session, args)
     context = Context(session, session.cfg, args)
     recording = contextlib.nullcontext()
@@ -112,7 +100,7 @@ def cmd_stage(cfg: Config, args) -> None:
         recording = _locate_recording(session.cfg, rec_dir)
         print(f"  recording timeline and joint states to {rec_dir}")
     with recording:
-        finished = run_stage(context, args.command, _steps(setup, args.command), args.fresh,
+        finished = run_stage(context, args.command, eye_in_hand.make_steps(args.command), args.fresh,
                              args.from_step, on_rerun=lambda: session.invalidate(*stale),
                              until=args.until)
     if not finished:
@@ -133,9 +121,11 @@ def _locate_recording(cfg: Config, rec_dir: Path):
 def _base_calibration_note(session: Session, args) -> None:
     """Say where calibrate's camera parameters and joint offsets come from, and when a --fit flag
     would not reach the step it changes."""
-    if args.command != "calibrate" or session.cfg.setup != "eye_in_hand":
+    if args.command != "calibrate":
         return
     base = session.cfg["eye_in_hand"].get("base_calibration") or {}
+    stage_steps = eye_in_hand.make_steps("calibrate")
+    steps = [s.name for s in stage_steps]
     for flag, key, step, what in (("fit_intrinsics", "intrinsics", "fit", "camera parameters"),
                                   ("fit_joint_offsets", "joint_offsets_rad", "solve", "joint offsets")):
         fitting = getattr(args, flag, False)
@@ -146,9 +136,8 @@ def _base_calibration_note(session: Session, args) -> None:
         else:
             source = f"fixed from base_calibration ({base.get(key.replace('_rad', '') + '_source', 'config')})"
         print(f"  {what}: {source}")
-        steps = [s.name for s in _steps(session.cfg.setup, "calibrate")]
         index = steps.index(step) + 1
-        done = step_status(session.path / "calibrate", index, _steps(session.cfg.setup, "calibrate")[index - 1])
+        done = step_status(session.path / "calibrate", index, stage_steps[index - 1])
         rerun = args.fresh or (args.from_step in steps[:index])
         if fitting and done.startswith("done") and not rerun:
             print(f"  note: `{step}` is already done, so --{flag.replace('_', '-')} changes nothing; "
@@ -224,7 +213,7 @@ def _probe_target(session: Session, holes: dict, name: str, tip_from: str | None
     print(f"held peg: {tool.shape} in the V-block fingers (grasp width {tool.grasp_width_mm:.2f} mm), "
           f"peg yaw {math.degrees(tool.peg_yaw):.2f} deg on the board, "
           f"tip {np.round(tool.tip_offset * 1e3, 2)} mm from the TCP ({tip_source})")
-    target = _module(session.cfg.setup).hole_target(session, session.cfg, hole, name, tool,
+    target = eye_in_hand.hole_target(session, session.cfg, hole, name, tool,
                                                     joint_correction=joint_correction)
     manipulation = grasp.write_manipulation_config(
         session.cfg, tool, session.path / "targets" / f"{name}_tool.yaml")
@@ -283,7 +272,7 @@ def cmd_fix_grasp(cfg: Config, args) -> None:
         shapes = sorted({h["shape"] for h in holes.values()})
         raise PipelineError(f"unknown shape {args.shape!r} (no {hole} in holes.yaml; shapes: {', '.join(shapes)})")
     ins_args = SimpleNamespace(hole=hole, attempts=None, height=None, tip_from=None, turn=0.0,
-                               no_joint_correction=False, slide_dir=None, pattern=None, search=None, method=None,
+                               no_joint_correction=False, slide_dir=None, method=None,
                                touches=None, no_board_correction=False, no_centre=True, here=False,
                                dry_run=args.dry_run)
     ext_args = SimpleNamespace(hole=hole, no_joint_correction=False, dry_run=args.dry_run)
@@ -393,199 +382,18 @@ def cmd_release(cfg: Config, args) -> None:
     open_hand(cfg, args.width)
 
 
-def cmd_repeatability(cfg: Config, args) -> None:
-    session_path = None
-    if args.session or Session.current_link(cfg).is_symlink():
-        opened = Session.open(cfg, args.session)
-        cfg, session_path = opened.cfg, opened.path
-    if args.resume:
-        runs = sorted(path.parent for path in (cfg.workspace / "repeatability").glob("*/run.yaml"))
-        out = ros.host_path(cfg, args.resume) if args.resume != "latest" else (runs[-1] if runs else None)
-        if out is None or not (out / "run.yaml").exists():
-            raise PipelineError(f"no run to resume: {out or 'repeatability/ has no run.yaml'}")
-        print(f"resuming {out}")
-        # the hand step is the pipeline's (libfranka), not measure_repeatability's (franka_gripper)
-        argv = ["--resume", ros.container_path(cfg, out), "--no-grasp"]
-        shape = (load_yaml(out / "run.yaml").get("tool") or {}).get("shape", args.shape)
-    else:
-        holes = _holes(cfg)
-        name = next((n for n, hole in holes.items() if hole["shape"] == args.shape), None)
-        if name is None:
-            raise PipelineError(f"no hole for peg shape {args.shape!r} in {cfg['holes']}")
-        # Any hole of the shape will do: the tip offset and the grasp width depend on the peg only.
-        tool = grasp.hole_tool(cfg, holes[name], name)
-        tool, tip_source = grasp.resolve_tip(tool, args.tip_from, session_path, lambda p: ros.host_path(cfg, p))
-        print(f"held peg: {tool.shape}, tip {np.round(tool.tip_offset * 1e3, 2)} mm from the TCP ({tip_source})")
-        out = cfg.workspace / "repeatability" / datetime.datetime.now().strftime("%Y-%m-%d_%H%M%S")
-        # Fixed-point: argparse takes "-2e-18" for an option, not for a negative number.
-        argv = ["--out", ros.container_path(cfg, out), "--tip-offset", *(f"{v:.6f}" for v in tool.tip_offset),
-                "--tip-source", tip_source.split(";")[0], "--shape", tool.shape,
-                "--speed-scale", args.speed_scale, "--dwell", args.dwell]
-        shape = tool.shape
-    argv += ["--distances", *args.distances, "--repeats", args.repeats]
-    if not args.no_grasp:
-        _hand_peg(cfg, shape, None)
-    ros.check_robot_ready(cfg)
-    try:
-        ros.rosrun(cfg, "panda_calibration", "measure_repeatability", *argv, interactive=True)
-    finally:
-        print(f"\nresults (kept after an interrupted run too): {out}")
-
-
-# The holes `pipeline accuracy` probes by default: the tightest and the loosest of two shapes.
-ACCURACY_HOLES = ("round_c0p03mm", "round_c3mm", "rectangle_c0p03mm", "rectangle_c3mm")
-ACCURACY_PLAN = "plan.yaml"
-RELEASE_WIDTH_MM = 30.0   # wider than every grasp
-
-
-def _accuracy_run(session: Session, chosen: str) -> Path:
-    """The newest run under the session's accuracy/ for "latest", else the folder given."""
-    if chosen == "latest":
-        runs = sorted(path.parent for path in (session.path / "accuracy").glob(f"*/{ACCURACY_PLAN}"))
-        if not runs:
-            raise PipelineError(f"no run in {session.path / 'accuracy'}; start one with `pipeline accuracy`")
-        return runs[-1]
-    run = ros.host_path(session.cfg, chosen)
-    if not (run / ACCURACY_PLAN).exists():
-        raise PipelineError(f"{run} is not a `pipeline accuracy` run (it has no {ACCURACY_PLAN})")
-    return run
-
-
-def _save_plan(run: Path, plan: dict) -> None:
-    (run / ACCURACY_PLAN).write_text("# `pipeline accuracy`: the holes in order; probe_board writes one "
-                                     "<hole>.yaml per probed hole\n" + yaml.safe_dump(plan, sort_keys=False))
-
-
-def _correction_mm(target: Path, tool, height_mm: float):
-    """How far the joint-offset correction moved the tip target, mm; None when there is none."""
-    data = json.loads(Path(target).read_text())
-    true = data.get("source", {}).get("T_base_board_true_frame")
-    if true is None:
-        return None
-    point = np.r_[tool.point, data["board_surface_z_m"] + height_mm / 1000.0, 1.0]
-    shift = (np.asarray(data["T_base_board"]) - np.asarray(true)) @ point
-    return [round(float(v) * 1000.0, 3) for v in shift[:3]]
-
-
-def _hand_peg(cfg: Config, shape: str, held: str | None) -> None:
-    """Get the peg of this shape into the fingers; PipelineError when the operator stops."""
-    print(f"\nthe next holes need the {shape} peg" + (f"; the hand holds the {held} peg" if held else ""))
-    while True:
-        answer = input(f"Enter = the {shape} peg is in the fingers, g = put it in now (opens the hand, "
-                       "then closes it on the peg), q = stop > ").strip().lower()
-        if answer == "q":
-            raise PipelineError("stopped before the next hole")
-        if answer == "":
-            return
-        if answer != "g":
-            print("  Enter, g or q")
-            continue
-        try:
-            input("Hold the peg that is in the fingers, if any: it drops when the hand opens. "
-                  "Enter = open the hand > ")
-            open_hand(cfg, RELEASE_WIDTH_MM)
-            input(f"Put the {shape} peg in the V-block fingers and hold it there. Enter = close the hand > ")
-            close_on_peg(cfg, shape)
-            return
-        except PipelineError as error:
-            print(f"  {error}. g = try again, Enter = the peg is held anyway")
-
-
-def _probe_holes(session: Session, holes: dict, run: Path, plan: dict) -> None:
-    held = None
-    total = len(plan["holes"])
-    for index, entry in enumerate(plan["holes"], 1):
-        name = entry["name"]
-        record = run / f"{name}.yaml"
-        status = load_yaml(record).get("status") if record.exists() else None
-        if status == "done":
-            print(f"\n{index}/{total} {name}: probed earlier, skipped")
-            continue
-        print(f"\n=== {index}/{total}: {name} ({entry['shape']} peg, clearance {entry['clearance_mm']:g} mm) ===")
-        if status:
-            print(f"the earlier try ended {status}; probing it again (its record is replaced)")
-        if entry["shape"] != held:
-            _hand_peg(session.cfg, entry["shape"], held)
-            held = entry["shape"]
-        tool, tip_source, target, argv = _probe_target(session, holes, name, plan["tip_from"], plan["height_mm"],
-                                                       joint_correction=plan.get("joint_correction", True))
-        entry.update(tip_offset_tcp_mm=[round(float(v) * 1000.0, 3) for v in tool.tip_offset],
-                     tip_source=tip_source.split(";")[0],
-                     correction_mm=_correction_mm(target, tool, plan["height_mm"]), target=str(target))
-        _save_plan(run, plan)
-        ros.rosrun(session.cfg, "panda_calibration", "probe_board", *argv,
-                   "--record", ros.container_path(session.cfg, record), interactive=True, own=run)
-
-
-def _plot_accuracy(cfg: Config, run: Path) -> None:
-    ros.rosrun(cfg, "panda_calibration", "plot_probe_accuracy", ros.container_path(cfg, run), own=run)
-
-
-def cmd_accuracy(cfg: Config, args) -> None:
-    session = Session.open(cfg, args.session)
-    if args.plot:
-        run = _accuracy_run(session, args.plot)
-        _plot_accuracy(session.cfg, run)
-        print(f"\nresults: {run}")
-        return
-    holes = _holes(session.cfg)
-    if args.resume:
-        if args.holes:
-            raise PipelineError("--resume continues the saved list of holes; give no holes with it")
-        run = _accuracy_run(session, args.resume)
-        plan = load_yaml(run / ACCURACY_PLAN)
-        print(f"resuming {run} (its --height, --tip-from and joint correction)")
-    else:
-        names = args.holes or list(ACCURACY_HOLES)
-        unknown = [name for name in names if name not in holes]
-        if unknown:
-            raise PipelineError(f"unknown hole(s) {', '.join(unknown)}; `pipeline holes` lists them")
-        now = datetime.datetime.now()
-        run = session.path / "accuracy" / now.strftime("%Y-%m-%d_%H%M%S")
-        plan = {"session": session.name, "created": now.isoformat(timespec="seconds"),
-                "height_mm": args.height, "tip_from": args.tip_from,
-                "joint_correction": not args.no_joint_correction,
-                "holes": [{"name": name, "shape": holes[name]["shape"],
-                           "clearance_mm": holes[name]["clearance_mm"]} for name in names]}
-        run.mkdir(parents=True)
-        _save_plan(run, plan)
-    ros.check_robot_ready(session.cfg)
-    print(f"holes: {', '.join(entry['name'] for entry in plan['holes'])}\n"
-          "Each hole: Enter approves the move above it; the tip then goes down in 3 mm steps (Enter stops\n"
-          "it) and the arm holds at the bottom for your photos. Type what you see, Enter retracts.\n"
-          "The moves between holes go straight in joint space, 2 cm above the board. Keep the e-stop at hand.")
-    try:
-        _probe_holes(session, holes, run, plan)
-    except PipelineError as error:
-        raise PipelineError(f"{error}\n`pipeline accuracy --resume` probes the holes not done yet") from None
-    except KeyboardInterrupt:
-        raise PipelineError("interrupted; `pipeline accuracy --resume` probes the holes not done yet") from None
-    finally:
-        if any((run / f"{entry['name']}.yaml").exists() for entry in plan["holes"]):
-            try:
-                _plot_accuracy(session.cfg, run)
-            except PipelineError as error:
-                print(f"no figure: {error}", file=sys.stderr)
-        print(f"\nresults: {run}")
-
-
-def cmd_diag(cfg: Config, args) -> None:
-    diagnose.run(Session.open(cfg, args.session), args, _hand_peg)
-
-
 # ---------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pipeline",
         description="Camera calibration, board localisation and hole probing for the Franka Panda.",
         epilog="Run on the host. Typical run: new -> calibrate -> locate -> grasp -> check -> probe "
-               "-> release, or grasp -> insert (robot and cameras launched by hand in the container)")
+               "-> release, or grasp -> insert (robot and camera launched by hand in the container)")
     parser.add_argument("--session", help="session to use instead of the current one")
     sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     p = sub.add_parser("new", help="create a session and make it current")
-    p.add_argument("name", nargs="?", help="default: <date>_<setup>")
-    p.add_argument("--setup", choices=SETUPS, required=True)
+    p.add_argument("name", nargs="?", help="default: <date>_eye_in_hand")
     p.add_argument("--calib-from", metavar="SESSION",
                    help="reuse that session's calibration (cameras not moved since)")
     p.set_defaults(func=cmd_new)
@@ -598,7 +406,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("status", help="show which steps of the session are done").set_defaults(func=cmd_status)
     sub.add_parser("holes", help="list hole names and coordinates").set_defaults(func=cmd_holes)
 
-    for stage, text in (("calibrate", "calibrate the camera(s) against the robot"),
+    for stage, text in (("calibrate", "calibrate the wrist camera against the robot"),
                         ("locate", "measure the board pose in the robot base frame")):
         p = sub.add_parser(stage, help=text,
                            description=f"{text}. Rerunning continues at the first unfinished step.")
@@ -607,14 +415,14 @@ def build_parser() -> argparse.ArgumentParser:
                        help="redo this step and everything after it (see `pipeline status`)")
         p.add_argument("--until", metavar="STEP", help="stop after this step (e.g. to inspect it)")
         p.add_argument("--here", action="store_true",
-                       help="eye_in_hand: use the current arm pose instead of the look pose")
+                       help="use the current arm pose instead of the look pose")
         p.add_argument("--yes", action="store_true", help="do not ask before moving the arm")
         if stage == "calibrate":
             p.add_argument("--fit-intrinsics", action="store_true",
-                           help="eye_in_hand: estimate fx fy cx cy from the board views (bundle) instead of "
+                           help="estimate fx fy cx cy from the board views (bundle) instead of "
                                 "using eye_in_hand.base_calibration's camera parameters")
             p.add_argument("--fit-joint-offsets", action="store_true",
-                           help="eye_in_hand: estimate joint 2-5 offsets from the board views (model term "
+                           help="estimate joint 2-5 offsets from the board views (model term "
                                 "\"off\") instead of using eye_in_hand.base_calibration's offsets")
         p.set_defaults(func=cmd_stage)
 
@@ -631,11 +439,10 @@ def build_parser() -> argparse.ArgumentParser:
                             "(default: the session's tips/<shape>.yaml if any, else CAD)")
         p.add_argument("--turn", type=float, default=0.0, metavar="DEG",
                        help="turn the hand this much further about the peg axis than the automatic choice "
-                            "(a multiple of the peg's symmetry; any angle for the round peg). "
-                            "`pipeline diag 3` is the measured version")
+                            "(a multiple of the peg's symmetry; any angle for the round peg)")
         p.add_argument("--no-joint-correction", action="store_true",
                        help="drive to the board pose as calibrated, without the per-hole joint-offset shift "
-                            "(eye_in_hand; compare with the corrected landing)")
+                            "(compare with the corrected landing)")
         if command == "tip":
             p.add_argument("--watch", action="store_true",
                            help="keep printing twice a second until Ctrl-C (also while hand-guiding)")
@@ -645,14 +452,12 @@ def build_parser() -> argparse.ArgumentParser:
         "insert", help="put the held peg into a hole: probe approach, up to 5 tilt searches, release, lift",
         description="The probe's approach to a few mm above the hole (ROS), then up to --attempts runs of the tilt "
                     "search (pipeline/robot_session peg_search tilt-slide, libfranka, the ROS controller stopped), "
-                    "each aimed at the best belief so far (an earlier hold or dip); inserted: open the hand and "
+                    "each aimed by a probability grid of the hole (every attempt's log updates it); inserted: open the hand and "
                     "lift; not inserted: lift with the peg. Settings: the config's insert section. DETAILS.md.")
     p.add_argument("--hole", required=True, help="e.g. hexagon_c1mm; `pipeline holes` lists them")
     p.add_argument("--height", type=float, default=None, metavar="MM",
                    help="tip height above the vision board where the probe stops (default insert.start_height_mm)")
     p.add_argument("--attempts", type=int, default=None, help="tilt-search runs at most (default insert.attempts)")
-    p.add_argument("--pattern", choices=("lines", "spiral"), default=None,
-                   help="search pattern (default insert.pattern; lines is the robot-tested one)")
     p.add_argument("--slide-dir", type=float, default=None, metavar="DEG",
                    help="preferred slide direction in the base frame (default insert.slide_dir_base_deg)")
     p.add_argument("--tip-from", metavar="FILE", help="the peg tip: a pivot_calibration file, or cad (default: the session's tips/<shape>.yaml if any, else CAD)")
@@ -662,10 +467,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="aim at the board pose as calibrated, without the per-hole joint-offset shift")
     p.add_argument("--here", action="store_true",
                    help="skip the probe's approach: the tip is already within the approach above the board")
-    p.add_argument("--method", choices=["plunge", "peck", "tilt", "spiral"],
+    p.add_argument("--method", choices=insert.METHODS,
                    help="plunge (default, insert.method): one position-controlled plunge, the board touched beside "
-                        "the hole, then the tilt search; peck: a grid of plunges; tilt: the tilt search only; spiral: "
-                        "the board touched (no plunge), then one upright spiral search run (insert.spiral)")
+                        "the hole, then the tilt search; spiral: the board touched (no plunge), then one upright spiral search run (insert.spiral)")
     p.add_argument("--touches", choices=["auto", "0", "1", "3"], default=None,
                    help="board touches after a plunge that did not insert (insert.board_touches): 3 the local plane; "
                         "1 this grasp's height on the board height model's slope; 0 the model only; auto 1 once the "
@@ -675,25 +479,16 @@ def build_parser() -> argparse.ArgumentParser:
                         "(<session>/insert/found_holes.yaml)")
     p.add_argument("--no-centre", action="store_true",
                    help="inserted: do not touch the hole walls before the release (the seated tip is recorded)")
-    p.add_argument("--search", choices=["grid", "belief"], default=None,
-                   help="how later attempts are aimed: grid (default, insert.search): a probability grid of the hole "
-                        "from every attempt's log, lines planned on it; belief: the last hold or dip")
     p.add_argument("--corner-in", choices=insert.CORNER_IN_MODES, default=None,
                    help="tight holes (<= insert.corner_in_max_clearance_mm): start the leading corner (the "
                         "hexagon's edge) inside the hole's near rim, not on the board. auto (default, "
                         "insert.corner_in): the shapes of insert.corner_in_shapes once 2 holes of this board pose are "
                         "found; on: also rectangle, L-shape and hexagon, found holes or not; off: never")
-    p.add_argument("--contact-mode", choices=insert.CONTACT_MODES, default=None,
-                   help="D3 contact episode after the dip (default insert.contact_mode): rl, b3d, b1_2stage, or b0")
-    p.add_argument("--contact-policy", metavar="FILE", default=None,
-                   help="policy_v3 file relative to pipeline/robot_session (default insert.contact_policy)")
-    p.add_argument("--abort-torque", type=float, metavar="NM", default=None,
-                   help="contact-mode 10 ms mean torque abort in Nm (default 5.0)")
     p.add_argument("--path-policy", metavar="FILE", default=None,
                    help="path-yaw RL policy table relative to pipeline/ (tools/export_path_policy.py; default "
                         "insert.path_policy; off: none): this hole's slide direction and corner-in start")
     p.add_argument("--no-release", action="store_true",
-                   help="inserted: keep the peg held in the hole (skip centre/release/lift; useful for F1/F2/F3 gates)")
+                   help="inserted: keep the peg held in the hole (skip centre/release/lift)")
     p.add_argument("--dry-run", action="store_true",
                    help="validate the probe target and peg_search's options; no motion, no robot connection")
     p.set_defaults(func=cmd_insert)
@@ -731,25 +526,15 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--seed-clearances", nargs="+", default=None,
                    help="clearances whose latest found_holes entries seed every round (e.g. c3mm)")
     c.add_argument("--fresh", action="store_true", help="replace an existing campaign")
-    c.add_argument("--test", metavar="FILE", default=None,
-                   help="a kill test (e.g. pipeline/config/killtest_2026-12-13.yaml): blocks of rounds with their "
-                        "conditions and the arms (contact modes) rotated per insert on its clearances; kept in "
-                        "state.yaml, so `campaign run` needs no mode flags. The rounds are the blocks' sum")
     c = csub.add_parser("run", help="run (or go on with) the campaign")
     c.add_argument("--max-inserts", type=int, default=None, metavar="N", help="stop after N inserts")
     c.add_argument("--no-board-correction", action="store_true",
                    help="every insert aims at the vision hole (insert --no-board-correction)")
     c.add_argument("--corner-in", choices=insert.CORNER_IN_MODES, default=None,
                    help="every insert's --corner-in (default insert.corner_in)")
-    c.add_argument("--contact-mode", choices=insert.CONTACT_MODES, default=None,
-                   help="every insert's D3 contact mode (rl, b3d, b1_2stage, or b0)")
-    c.add_argument("--contact-policy", metavar="FILE", default=None,
-                   help="policy_v3 file relative to pipeline/robot_session")
-    c.add_argument("--abort-torque", type=float, metavar="NM", default=None,
-                   help="contact-mode 10 ms mean torque abort in Nm (default 5.0)")
     c.add_argument("--path-policy", metavar="FILE", default=None,
                    help="every insert's --path-policy (path-yaw RL table relative to pipeline/)")
-    c.add_argument("--method", choices=["plunge", "peck", "tilt", "spiral"], default=None,
+    c.add_argument("--method", choices=insert.METHODS, default=None,
                    help="every insert's --method (default insert.method; park always uses plunge)")
     c.add_argument("--attempts", type=int, default=None,
                    help="tilt-search attempts per insert (default insert.attempts)")
@@ -825,75 +610,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="check the options without connecting or moving")
     p.set_defaults(func=cmd_fix_grasp)
 
-    p = sub.add_parser("repeatability",
-                       help="teach points by hand, return to them from home, plot joint and tip errors "
-                            "(no compensation)")
-    p.add_argument("--shape", default="round", help="held peg (default round)")
-    p.add_argument("--tip-from", metavar="FILE", help="the peg tip: a pivot_calibration file, or cad (default: the session's tips/<shape>.yaml if any, else CAD)")
-    p.add_argument("--distances", nargs="+", type=float, default=[25.0, 50.0, 75.0], metavar="CM",
-                   help="about how far from the base each point is, one per point (default 25 50 75)")
-    p.add_argument("--repeats", type=int, default=3, help="repeats per point (default 3)")
-    p.add_argument("--speed-scale", type=float, default=0.3,
-                   help="fraction of motion.max_joint_speed (default 0.3)")
-    p.add_argument("--dwell", type=float, default=1.0,
-                   help="seconds to wait after the arm has settled, before measuring (default 1)")
-    p.add_argument("--no-grasp", action="store_true", help="skip the step that closes the hand on the peg")
-    p.add_argument("--resume", nargs="?", const="latest", metavar="DIR",
-                   help="finish an interrupted run's unfinished points (default: the newest run)")
-    p.set_defaults(func=cmd_repeatability)
-
-    p = sub.add_parser("accuracy",
-                       help="probe several holes in a row: record target vs measured position and joints "
-                            "at every move, hold at the bottom for photos, plot the errors")
-    p.add_argument("holes", nargs="*", metavar="HOLE",
-                   help=f"holes in order (default: {' '.join(ACCURACY_HOLES)}); "
-                        "when the peg shape changes it asks you to swap the peg")
-    p.add_argument("--height", type=float, default=0.0, metavar="MM",
-                   help="where the descent ends: tip height above the board surface, mm "
-                        "(default 0: the tip at the surface, in the mouth of the hole)")
-    p.add_argument("--tip-from", metavar="FILE", help="the peg tip: a pivot_calibration file, or cad (default: the session's tips/<shape>.yaml if any, else CAD)")
-    p.add_argument("--no-joint-correction", action="store_true",
-                   help="drive to the board pose as calibrated, without the per-hole joint-offset shift "
-                        "(eye_in_hand; compare with the corrected landing)")
-    p.add_argument("--resume", nargs="?", const="latest", metavar="DIR",
-                   help="probe the holes an interrupted run did not finish (default: the newest run)")
-    p.add_argument("--plot", nargs="?", const="latest", metavar="DIR",
-                   help="only draw the figure and the table of a run again (default: the newest run)")
-    p.set_defaults(func=cmd_accuracy)
-
-    p = sub.add_parser(
-        "diag", help="tests that find where a constant probe error comes from (no number: a menu)",
-        description="Six diagnostic tests (pipeline/DETAILS.md, `pipeline diag`): 1 camera roll, 2 heights "
-                    "(vision only, the arm moves); 3 tool turn, 4 board turn, 5 board aside, 6 touch-off "
-                    "(hand-guided touches of holes). Without a number it lists them and asks.")
-    p.add_argument("test", nargs="?", type=int, choices=sorted(diagnose.TESTS), metavar="N",
-                   help="test number 1-6")
-    p.add_argument("--report", nargs="?", const="", metavar="DIR",
-                   help="only print the analysis of the newest run of test N (or of DIR)")
-    camera = p.add_argument_group("tests 1 and 2 (camera)")
-    camera.add_argument("--rolls", nargs="+", type=float, metavar="DEG",
-                        help=f"test 1: camera rolls about its optical axis, deg "
-                             f"(default {' '.join(f'{v:g}' for v in diagnose.DEFAULT_ROLLS)}; unreachable ones are skipped)")
-    camera.add_argument("--distance", type=float, metavar="M",
-                        help="test 1: camera distance from the board centre, m (default 0.50)")
-    camera.add_argument("--distances", nargs="+", type=float, metavar="M",
-                        help=f"test 2: camera distances from the board centre, m "
-                             f"(default {' '.join(f'{v:g}' for v in diagnose.DEFAULT_DISTANCES)})")
-    camera.add_argument("--view", choices=("top", "look"),
-                        help="camera direction: look = as the look pose sees the board (the view `locate` "
-                             "uses), top = along the board normal (default: look, else top)")
-    camera.add_argument("--max-step", type=float, metavar="DEG",
-                        help="largest single-joint move between poses (default plan.max_step_deg)")
-    camera.add_argument("--plan-only", action="store_true", help="plan and print the poses, do not move")
-    camera.add_argument("--yes", action="store_true", help="do not ask before moving the arm")
-    touch = p.add_argument_group("tests 3-6 (hand-guided touches)")
-    touch.add_argument("--holes", nargs="+", metavar="HOLE",
-                       help=f"holes to touch (tests 3-5 default {diagnose.DEFAULT_TOUCH_HOLE}; test 6 default "
-                            f"{' '.join(diagnose.DEFAULT_TOUCH_OFF)})")
-    touch.add_argument("--tip-from", metavar="FILE", help="the peg tip: a pivot_calibration file, or cad (default: the session's tips/<shape>.yaml if any, else CAD)")
-    touch.add_argument("--new", action="store_true",
-                       help="tests 4 and 5: start a new series instead of adding a board placement to the last one")
-    p.set_defaults(func=cmd_diag)
     return parser
 
 

@@ -41,6 +41,10 @@ def lead_path(grid, ref, offset, lead, error):
 TABLE_ERROR = 0.005
 
 
+def mass_within(g, xy, radius: float) -> float:
+    return float(g.probability()[np.linalg.norm(g.cells - np.asarray(xy)[:2], axis=1) <= radius].sum())
+
+
 def test_prior_plan_corner_one_line_flat_five():
     g, lead, _ = grid_for("triangle_c1mm")
     plan = g.plan()
@@ -53,10 +57,10 @@ def test_prior_plan_corner_one_line_flat_five():
 
 def test_missed_line_moves_the_plan_away():
     g, lead, spacing = grid_for("hexagon_c1mm")
-    before = g.mass_within(g.centre, 0.0005)
+    before = mass_within(g, g.centre, 0.0005)
     g.missed_path(lead_path(g, g.centre, 0.0, lead, 0.002), "0")
-    assert g.mass_within(g.centre, 0.0003) < 0.5 * before * (0.0003 / 0.0005) ** 2 + 1e-9 or \
-        g.mass_within(g.centre, 0.0003) < before
+    assert mass_within(g, g.centre, 0.0003) < 0.5 * before * (0.0003 / 0.0005) ** 2 + 1e-9 or \
+        mass_within(g, g.centre, 0.0003) < before
     plan = g.plan()
     assert all(abs(o) > 0.4 * spacing for o in plan["offsets_m"][:2])  # not the same strip again first
 
@@ -65,22 +69,22 @@ def test_hold_concentrates():
     g, lead, _ = grid_for("triangle_c1mm")
     xy = g.centre + np.array([0.0008, -0.0004])
     g.hold(xy, 0.0005)  # a clean hold (sigma a quarter of the 2 mm located radius) against the 1 mm prior
-    assert g.mass_within(xy, 0.0015) > 0.85
+    assert mass_within(g, xy, 0.0015) > 0.85
     assert np.linalg.norm(g.mean() - xy) < 0.3 * np.linalg.norm(xy - g.centre)
 
 
 def test_plunge_board_rules_out_the_centre():
     g, lead, _ = grid_for("round_c1mm")
-    before = g.mass_within(g.centre, 0.0004)
+    before = mass_within(g, g.centre, 0.0004)
     g.plunge(g.centre, "board")
-    assert g.mass_within(g.centre, 0.0004) < 0.2 * before
+    assert mass_within(g, g.centre, 0.0004) < 0.2 * before
 
 
 def test_plunge_stuck_rules_in():
     g, lead, _ = grid_for("triangle_c1mm")
     xy = g.centre + np.array([-0.001, 0.0])
     g.plunge(xy, "stuck")
-    assert g.mass_within(xy, 0.003) > 0.9
+    assert mass_within(g, xy, 0.003) > 0.9
 
 
 def test_dip_puts_the_hole_ahead_of_the_lead():
@@ -159,12 +163,12 @@ def test_replay_the_jammed_triangle_run():
     spacing = insert.line_plan(lead, S, 0.002)["spacing_m"]
     g = beliefgrid.HoleGrid(plan["hole_base_m"][:2], 0.002, lead, math.radians(plan["slide_dir_base_deg"]),
                             TABLE["triangle_c1mm"]["free_m"], spacing)
-    before = g.mass_within(truth, 0.001)
+    before = mass_within(g, truth, 0.001)
     peck = json.loads((run / "peck.json").read_text())
     g.update_from_peck({**peck, "first": {**peck["first"], "result": "stuck"}}, "plunge")
     result = json.loads((run / "attempt_1.json").read_text())
     g.update_from_run(result, run / "attempt_1.csv", "1", jam_radius=0.003)
-    after = g.mass_within(truth, 0.001)
+    after = mass_within(g, truth, 0.001)
     print(f"mass within 1 mm of the hole: {before:.3f} -> {after:.3f}; events {g.events}")
     assert after > before
     assert any(e.startswith("hold") for e in g.events)
@@ -172,7 +176,7 @@ def test_replay_the_jammed_triangle_run():
 
 def test_aborted_slide_does_not_rule_out_hole_and_truncated_csv_is_read(tmp_path):
     g, lead, _ = grid_for("hexagon_c1mm")
-    before = g.mass_within(g.centre, 0.0005)
+    before = mass_within(g, g.centre, 0.0005)
     csv = tmp_path / "aborted.csv"
     lines = ["time,phase,segment,p_x,p_y,p_z"]
     for i, s in enumerate(np.linspace(-0.015, 0.015, 50)):
@@ -182,5 +186,5 @@ def test_aborted_slide_does_not_rule_out_hole_and_truncated_csv_is_read(tmp_path
     log = beliefgrid.read_log(csv)
     assert len(log["phase"]) == 50
     g.update_from_run({"outcomes": [], "slide_dir": [0.0, 1.0]}, csv, "abort")
-    assert g.mass_within(g.centre, 0.0005) == pytest.approx(before)
+    assert mass_within(g, g.centre, 0.0005) == pytest.approx(before)
     assert not g.events

@@ -56,35 +56,6 @@ int run(const char* name, Plant plant, tilt_slide::Config config, int expect_lin
   return ok ? 0 : 1;
 }
 
-// probe_only: the probe, lift to the start height, done; no lines. The probed slope must be the plant's.
-int probeOnly(const char* name, Plant plant, tilt_slide::Config config, const Eigen::Vector2d& slope) {
-  config.probe_only = true;
-  const Eigen::Matrix3d start = Eigen::Vector3d(1.0, -1.0, -1.0).asDiagonal();
-  const double dt = 0.001;
-  const Eigen::Vector3d start_p = plant.p;
-  tilt_slide::Command c{};
-  int steps = 0;
-  tilt_slide::TiltSlide ts(config, plant.p, plant.rotation(start));
-  Eigen::Vector3d previous = plant.p;
-  while (!c.finished) {
-    tilt_slide::Vector6d twist = tilt_slide::Vector6d::Zero();
-    twist.head<3>() = (plant.p - previous) / dt;
-    previous = plant.p;
-    c = ts.step(dt, plant.p, plant.rotation(start), twist, plant.f_ext_z(c));
-    plant.step(dt, c, start);
-    if (++steps > 600000) {
-      std::printf("%s: FAIL, still running at phase %d\n", name, c.phase);
-      return 1;
-    }
-  }
-  const Eigen::Vector2d g = ts.probeSlope();
-  const double back = std::abs(plant.p.z() - start_p.z());
-  const bool ok = ts.probed() && ts.outcomes().empty() && back < config.lift_tolerance && (g - slope).norm() < 2e-3;
-  std::printf("%s: %.1f s, slope %.4f %.4f (plant %.4f %.4f), %zu lines, tip %.2f mm from the start height -> %s\n",
-              name, steps * dt, g.x(), g.y(), slope.x(), slope.y(), ts.outcomes().size(), back * 1e3, ok ? "ok" : "FAIL");
-  return ok ? 0 : 1;
-}
-
 }  // namespace
 
 int main() {
@@ -92,15 +63,12 @@ int main() {
   config.yaw_stiffness = 30.0;
   config.approach = 0.002;
   config.force_sign = 1.0;
-  config.spiral = false;  // the lines first
   // The toy plant's geometry (tip centre 14.5 mm before the hole, a 0.6 mm band): tilt_slide.h's search
   // defaults until 2026-11-19 (its 5 mm error disc defaults: "5 mm error disc" below).
   config.lead_run_up = 0.0085;
   config.slide_length = 0.018;
   config.lines = 1;
   config.line_spacing = 0.00075;
-  config.spiral_pitch = 0.003;
-  config.spiral_radius = 0.006;
   config.located_radius = 0.0;  // no located search (until 2026-11-19): "located search" below
   int failures = 0;
   Plant plant;
@@ -125,9 +93,6 @@ int main() {
     listed.line_offsets = {-0.0009, 0.003, -0.003};
     failures += run("hole 0.9 mm across, --line-offsets missing it: 3 lines, done", plant, listed, 2,
                     tilt_slide::kMissed);
-    listed.spiral = true;
-    failures += run("--line-offsets with the spiral", plant, listed, 0, -1);
-    listed.spiral = false;
     listed.line_offsets = {0.02};
     failures += run("--line-offsets beyond the hole error + 10 mm", plant, listed, 0, -1);
   }
@@ -169,63 +134,17 @@ int main() {
   Plant sticky = air;
   sticky.stiction = 0.003;  // the descent stalls in the air: taken for contact, then the press drops it
   failures += run("no board, z stiction 3 mm", sticky, config, 0, -1);
-  Plant hole;
-  hole.hole = Eigen::Vector2d::Zero();
-  hole.p = Eigen::Vector3d(0.0, 0.0, -0.015);
-  hole.z_free = hole.p.z();
-  hole.inserted = hole.in_hole = true;
-  tilt_slide::Config from_hole = config;
-  from_hole.lines = 3;
-  from_hole.hole_depth = 0.015;
-  from_hole.hole_offset = 0.0004;
-  failures += run("from the hole, 0.4 mm across", hole, from_hole, 0, tilt_slide::kInserted);
-  from_hole.hole_offset = 0.0009;  // lines at 0.9, 1.65, 0.15 mm from the hole axis
-  failures += run("from the hole, 0.9 mm across, 3 lines", hole, from_hole, 2, tilt_slide::kInserted);
-  Plant held = hole;
-  held.stuck = true;
-  failures += run("from the hole, stuck in it", held, from_hole, 0, -1);
-  Plant lift_sticky = hole;
-  lift_sticky.stiction = 0.0035;  // Kz 1000: the 7 mm stall of the robot, 2026-11-12, at half
-  tilt_slide::Config lift = config;
-  lift.lines = 1;
-  lift.hole_depth = 0.015;
-  lift.approach = 0.004;
-  lift.lift_tolerance = 0.002;
-  failures += run("from the hole, z stiction 3.5 mm, lift force", lift_sticky, lift, 0, tilt_slide::kInserted);
-  tilt_slide::Config no_lift = lift;
-  no_lift.lift_force = 0.0;
-  failures += run("from the hole, z stiction 3.5 mm, no lift force", lift_sticky, no_lift, 0, -1);
-  tilt_slide::Config loose = no_lift;
-  loose.lift_tolerance = 0.004;
-  loose.approach = 0.003;  // the lagging tip passes the tolerance 0.5 mm below the board top
-  failures += run("from the hole, lift tolerance above approach, tip still in", lift_sticky, loose, 0, -1);
   Plant air_stall = air;
   air_stall.sticky_air = true;
   air_stall.stiction = 0.008;
-  tilt_slide::Config one_line_unprobed = one_line;
-  one_line_unprobed.probe_points = 0;  // with the probe the stuck tip throws in the probe's lift instead
-  failures += run("air, stiction taken for contact, sinks at slide start", air_stall, one_line_unprobed, 0, -1);
-  Plant seated = hole;
-  seated.fk_tilt = 0.026;  // seated upright in the hole, the kinematics say 1.5 deg off vertical
-  tilt_slide::Config seated_cfg = lift;
-  seated_cfg.hold_tilt_gain = 0.0;
-  failures += run("seated 1.5 deg off vertical, upright = vertical", seated, seated_cfg, 0, tilt_slide::kJammed);
-  seated_cfg.start_is_upright = true;
-  failures += run("seated 1.5 deg off vertical, --start-upright", seated, seated_cfg, 0, tilt_slide::kInserted);
-  tilt_slide::Config by_hand = one_line;
-  by_hand.start_is_upright = true;
-  failures += run("--start-upright without --from-hole", plant, by_hand, 0, -1);
-  {  // pipeline insert (2026-11-21): start over the hole / anywhere with --hole-xy, the located start, a given plane
+  failures += run("air, stiction taken for contact, sinks at slide start", air_stall, one_line, 0, -1);
+  {  // pipeline insert (2026-11-21): start over the hole / anywhere with --hole-xy, a given plane
     Plant above;
-    above.p.head<2>() = above.hole;  // the tip over the hole (pipeline: the probe's last pose)
+    above.p.head<2>() = above.hole;  // the tip over the hole
     tilt_slide::Config above_cfg = one_line;
-    above_cfg.start_above_hole = true;
-    failures += run("--start-above-hole: moves back, then the line", above, above_cfg, 0, tilt_slide::kInserted);
-    above_cfg.spiral = true;
-    failures += run("--start-above-hole, spiral", above, above_cfg, 0, tilt_slide::kInserted);
-    above_cfg.spiral = false;
-    above_cfg.hole_depth = 0.015;
-    failures += run("--start-above-hole with --from-hole", hole, above_cfg, 0, -1);
+    above_cfg.has_hole_xy = true;
+    above_cfg.hole_xy = above.hole;
+    failures += run("--hole-xy, start over it: moves back, then the line", above, above_cfg, 0, tilt_slide::kInserted);
     Plant anywhere;
     anywhere.p.head<2>() = Eigen::Vector2d(0.006, 0.004);
     tilt_slide::Config xy = one_line;
@@ -234,18 +153,10 @@ int main() {
     failures += run("--hole-xy, start 9 mm off it", anywhere, xy, 0, tilt_slide::kInserted);
     xy.hole_xy = anywhere.hole + Eigen::Vector2d(0.0, 0.003);  // the vision belief 3 mm off across the slide
     failures += run("--hole-xy 3 mm off, 1 line", anywhere, xy, 0, tilt_slide::kMissed);
-    tilt_slide::Config located = xy;
-    located.located_radius = 0.002;
-    located.has_located_xy = true;
-    located.located_xy = anywhere.hole + Eigen::Vector2d(0.0, 0.0003);  // an earlier run's hold
-    failures += run("--hole-xy 3 mm off, --located-xy at the hole", anywhere, located, 0, tilt_slide::kInserted);
-    tilt_slide::Config no_hole = located;
-    no_hole.has_hole_xy = false;
-    failures += run("--located-xy without a start above the hole", anywhere, no_hole, 0, -1);
     tilt_slide::Config planed = xy;
     planed.hole_xy = anywhere.hole;
     planed.has_board_plane = true;  // the plant's board top is z = 0
-    failures += run("--board-plane (no probe)", anywhere, planed, 0, tilt_slide::kInserted);
+    failures += run("--board-plane", anywhere, planed, 0, tilt_slide::kInserted);
     {  // --start-in-hole (2026-11-25): the lead starts 1 mm inside the near rim (hole_radius 6.015 mm), the slide
        // ends 1 mm past the far rim; the given plane stays the reference.
       tilt_slide::Config corner_in = planed;
@@ -279,8 +190,7 @@ int main() {
     planed.plane_slope = Eigen::Vector2d(0.05, 0.0);
     failures += run("--board-plane 2.9 deg off level", anywhere, planed, 0, -1);
     // --plunge (2026-11-21): straight down over the hole first; in -> done, on the board -> the search as before.
-    tilt_slide::Config plunge = one_line;
-    plunge.start_above_hole = true;
+    tilt_slide::Config plunge = above_cfg;
     plunge.plunge_board_z = 0.0;  // the plant's board top
     failures += run("--plunge over the hole: straight in", above, plunge, 0, tilt_slide::kInserted);
     tilt_slide::Config plunge_off = xy;
@@ -314,14 +224,12 @@ int main() {
     plunge_off_high.approach = 0.016;
     failures += run("--plunge from 12 mm beside the hole, 4.5 mm friction lag: the board, then the line", air_lag_beside,
                     plunge_off_high, 0, tilt_slide::kInserted);
-    tilt_slide::Config probe_high = plunge_off_high;
-    probe_high.plunge_board_z = std::nan("");
-    probe_high.board_z_hint = 0.0;
-    probe_high.probe_points = 4;
-    probe_high.probe_radius = 0.02;
-    failures += run("--board-z, probe from 12 mm, 4.5 mm friction lag: the board, then the line", air_lag_beside,
-                    probe_high, 0, tilt_slide::kInserted);
-    tilt_slide::Config no_window = probe_high;
+    tilt_slide::Config hint_high = plunge_off_high;
+    hint_high.plunge_board_z = std::nan("");
+    hint_high.board_z_hint = 0.0;
+    failures += run("--board-z from 12 mm, 4.5 mm friction lag: the board, then the line", air_lag_beside, hint_high, 0,
+                    tilt_slide::kInserted);
+    tilt_slide::Config no_window = hint_high;
     no_window.board_z_hint = std::nan("");
     failures += run("same without --board-z, the air push frees the stuck tip: the board, then the line",
                     air_lag_beside, no_window, 0, tilt_slide::kInserted);
@@ -370,18 +278,11 @@ int main() {
                   in_slide, ok ? "ok" : "FAIL");
       failures += ok ? 0 : 1;
     }
-    tilt_slide::Config bad_lead = planed_flat;
-    bad_lead.descent_max_lead = bad_lead.contact_lag_cap;
-    failures += run("descent max lead not above the contact lag cap", anywhere, bad_lead, 0, -1);
     // Board follow: the tip 1.7 mm above its target (the press does not bring the lead onto the board).
     Plant floating = anywhere;
     floating.z_bias = 0.0017;
     failures += run("--board-plane, the tip 1.7 mm above its target: board follow", floating, planed_flat, 0,
                     tilt_slide::kInserted);
-    tilt_slide::Config no_follow = planed_flat;
-    no_follow.board_follow = false;
-    failures += run("same without board follow: the lead slides above the board (the robot's miss)", floating,
-                    no_follow, 0, tilt_slide::kMissed);
     // --lift-at-end and the belief: a jam leaves the hold's xy (on the hole axis) and the dip; the tip back up.
     Plant jam = anywhere;
     jam.jam = true;
@@ -417,55 +318,25 @@ int main() {
   tilt_slide::Config no_retry = one_line;
   no_retry.max_retries = 0;
   failures += run("wedged at 8 mm, no retries", wedged, no_retry, 0, tilt_slide::kJammed);
-  // Spiral from the expected hole centre (the plant's band is 0.6 mm either side: pitch 1 mm).
-  tilt_slide::Config spiral = config;
-  spiral.spiral = true;
-  spiral.spiral_pitch = 0.001;
-  spiral.spiral_radius = 0.004;
-  spiral.lines = 3;
-  Plant off;
-  failures += run("spiral, hole at its centre", off, spiral, 0, tilt_slide::kInserted);
-  off.hole = Eigen::Vector2d(0.0145, 0.0025);
-  failures += run("spiral, hole 2.5 mm across", off, spiral, 0, tilt_slide::kInserted);
-  off.hole = Eigen::Vector2d(0.0125, -0.002);
-  failures += run("spiral, hole 2 mm before and across", off, spiral, 0, tilt_slide::kInserted);
-  off.hole = Eigen::Vector2d(0.0145, 0.012);
-  failures += run("spiral, hole 12 mm across", off, spiral, 0, tilt_slide::kMissed);
-  Plant spiral_jam = stuck;
-  spiral_jam.hole = Eigen::Vector2d(0.0145, 0.002);
-  failures += run("spiral, jammed, 2 attempts", spiral_jam, spiral, -2, tilt_slide::kJammed);
-  from_hole.spiral = true;
-  from_hole.spiral_pitch = 0.001;
-  from_hole.spiral_radius = 0.004;
-  from_hole.hole_offset = 0.002;
-  failures += run("spiral from the hole, 2 mm across", hole, from_hole, 0, tilt_slide::kInserted);
   // The search defaults (5 mm error disc: 11 lines 1.08 mm apart, run-up 14.5 mm, slide 28 mm).
   tilt_slide::Config disc;
   disc.yaw_stiffness = 30.0;
   disc.approach = 0.002;
   disc.force_sign = 1.0;
-  disc.spiral = false;
-  disc.hole_depth = 0.015;
-  disc.hole_offset = 0.003;  // line 6 (-3.24 mm) passes 0.24 mm from the hole axis
-  disc.hole_offset_along = 0.005;
+  disc.has_hole_xy = true;
+  Plant hole;  // the tip starts over it
+  hole.hole = Eigen::Vector2d::Zero();
+  disc.hole_xy = Eigen::Vector2d(0.005, 0.003);  // line 6 (-3.24 mm) passes 0.24 mm from the hole axis
   failures += run("5 mm error disc, 3 mm across, 5 mm closer along", hole, disc, 6, tilt_slide::kInserted);
-  disc.hole_offset_along = -0.005;
+  disc.hole_xy = Eigen::Vector2d(-0.005, 0.003);
   failures += run("5 mm error disc, 3 mm across, 5 mm further along", hole, disc, 6, tilt_slide::kInserted);
-  disc.hole_offset = 0.007;
-  disc.hole_offset_along = 0.0;
+  disc.hole_xy = Eigen::Vector2d(0.0, 0.007);
   failures += run("5 mm error disc, 7 mm across: outside the lines", hole, disc, 10, tilt_slide::kMissed);
-  disc.spiral = true;
-  disc.spiral_pitch = 0.001;  // the plant's band (the default 1.08 mm is the round peg's 0.2 mm hole's)
-  disc.hole_offset = 0.003;
-  disc.hole_offset_along = -0.004;
-  failures += run("5 mm error disc, spiral, 3 mm across, 4 mm further along", hole, disc, 0, tilt_slide::kInserted);
   // The located search after a jam (located_radius 2 mm): the first entry jams, the next line goes through it.
   Plant jam_once = hole;
   jam_once.jams_left = 1;
   tilt_slide::Config located = disc;
-  located.spiral = false;
-  located.hole_offset = 0.003;
-  located.hole_offset_along = 0.0;
+  located.hole_xy = Eigen::Vector2d(0.0, 0.003);
   failures += run("located search: jammed on line 6, the next line through the hold", jam_once, located, 7,
                   tilt_slide::kInserted);
   {  // explicit lines with a jam: the located search about the hold runs in between, then the list goes on
@@ -483,11 +354,8 @@ int main() {
   failures += run("no located search: jammed on line 6, lines 7-10 miss", jam_once, unlocated, 10, tilt_slide::kMissed);
   Plant jam_twice = hole;
   jam_twice.jams_left = 1;
-  located.hole_offset = 0.0;
+  located.hole_xy = Eigen::Vector2d::Zero();
   failures += run("located search: jammed on line 0, line 1 through the hold", jam_twice, located, 1,
-                  tilt_slide::kInserted);
-  tilt_slide::Config located_spiral = disc;  // spiral, 3 mm across, 4 mm further along
-  failures += run("located search: spiral jammed, restarts about the hold", jam_once, located_spiral, 1,
                   tilt_slide::kInserted);
   tilt_slide::Config bad_located = located;
   bad_located.located_radius = 0.006;
@@ -514,10 +382,6 @@ int main() {
   walled.hole_yaw = 0.025;
   walled.yaw_wall = 0.002;  // the walls hold the yaw within 0.1 deg of the hole's, 1.4 deg off the start yaw
   failures += run("yaw 1.4 deg off, held by the walls, yaw follow", walled, no_sweep, 0, tilt_slide::kInserted);
-  tilt_slide::Config no_follow = no_sweep;
-  no_follow.hold_yaw_follow = false;
-  no_follow.wiggle_amp_deg = 0.0;
-  failures += run("yaw 1.4 deg off, held by the walls, no yaw follow", walled, no_follow, 0, tilt_slide::kJammed);
   tilt_slide::Config lead_across = one_line;
   lead_across.lead_across = 0.0083;  // the plant's lead is on the axis: only the believed lead's xy moves
   failures += run("lead across 8.3 mm (on the axis in the plant)", Plant(), lead_across, 0, tilt_slide::kInserted);
@@ -528,29 +392,33 @@ int main() {
   // 0.004 rad (the plant's tolerance) off the axis.
   tilt_slide::Config long_line = one_line;
   long_line.slide_length = 0.028;
-  long_line.level_to_board = true;
+  const auto given_plane = [](tilt_slide::Config cfg, const Plant& board) {  // the plant's board as --board-plane
+    cfg.has_board_plane = true;
+    cfg.plane_point = Eigen::Vector3d(board.hole.x(), board.hole.y(), board.slope * board.hole.x());
+    cfg.plane_slope = Eigen::Vector2d(board.slope, 0.0);
+    return cfg;
+  };
   Plant downhill;
   downhill.hole.x() = 0.0245;
   downhill.slope = -0.0175;  // the lead 0.4 mm lower at the hole than at the line's start
   downhill.tilted_hole = true;
-  failures += run("board 1 deg downhill, the hole's axis along its normal", downhill, long_line, 0, tilt_slide::kInserted);
+  failures += run("--board-plane 1 deg downhill, the hole's axis along its normal", downhill,
+                  given_plane(long_line, downhill), 0, tilt_slide::kInserted);
   Plant uphill = downhill;
   uphill.slope = 0.0175;
-  failures += run("board 1 deg uphill, the hole's axis along its normal", uphill, long_line, 0, tilt_slide::kInserted);
+  failures += run("--board-plane 1 deg uphill, the hole's axis along its normal", uphill, given_plane(long_line, uphill), 0,
+                  tilt_slide::kInserted);
   Plant vertical_axis = uphill;
   vertical_axis.tilted_hole = false;  // the slope a kinematic error, the hole vertical: levelled off its axis
-  failures += run("board 1 deg uphill, the hole vertical, --level-to-board", vertical_axis, long_line, 0,
-                  tilt_slide::kJammed);
-  tilt_slide::Config vertical = long_line;
-  vertical.level_to_board = false;  // the default
-  vertical.probe_points = 0;  // without the probe (which levels to the board)
-  failures += run("board 1 deg uphill, the hole vertical, levelled to the vertical", vertical_axis, vertical, 0,
+  failures += run("--board-plane 1 deg uphill, the hole vertical (levelled off its axis)", vertical_axis,
+                  given_plane(long_line, vertical_axis), 0, tilt_slide::kJammed);
+  failures += run("board 1 deg uphill, the hole vertical, no plane: levelled to the vertical", vertical_axis, long_line, 0,
                   tilt_slide::kInserted);
   Plant sloped_across;
   sloped_across.slope = -0.0175;
   sloped_across.tilted_hole = true;
   sloped_across.hole.y() = 0.0009;
-  failures += run("board 1 deg downhill, hole 0.9 mm across, 3 lines", sloped_across, config, -2, tilt_slide::kMissed);
+  failures += run("--board-plane 1 deg downhill, hole 0.9 mm across, 3 lines", sloped_across, given_plane(config, sloped_across), -2, tilt_slide::kMissed);
   Plant slot;
   slot.slot = true;
   slot.dip = 0.0005;
@@ -571,31 +439,7 @@ int main() {
   Plant caught;
   caught.hole.y() = 0.003;  // line 0 misses, the move to line 1 is caught
   caught.caught = true;
-  tilt_slide::Config unprobed = config;
-  unprobed.probe_points = 0;  // the probe's first move would be caught
-  failures += run("caught in the move between lines", caught, unprobed, 0, -1);
-  // The probe (the default; all the above ran it on a flat board): 4 points 25 mm about the expected hole centre.
-  tilt_slide::Config probed = one_line;
-  probed.slide_length = 0.028;
-  failures += run("probe: board 1 deg downhill, the hole's axis along its normal", downhill, probed, 0,
-                  tilt_slide::kInserted);
-  failures += run("probe: board 1 deg uphill, the hole's axis along its normal", uphill, probed, 0,
-                  tilt_slide::kInserted);
-  failures += run("probe: board 1 deg uphill, the hole vertical (levelled off its axis)", vertical_axis, probed, 0,
-                  tilt_slide::kJammed);
-  Plant pitted;
-  pitted.pit = Eigen::Vector2d(0.0145 + 0.025 * std::cos(M_PI / 4.0), 0.025 * std::sin(M_PI / 4.0));
-  pitted.pit_radius = 0.003;
-  pitted.pit_depth = 0.0002;
-  failures += run("probe: a point 0.2 mm low (a hole under it)", pitted, probed, 0, -1);
-  Plant steep;
-  steep.slope = 0.0436;  // 2.5 deg
-  failures += run("probe: board 2.5 deg off level", steep, probed, 0, -1);
-  tilt_slide::Config two_points = probed;
-  two_points.probe_points = 2;
-  failures += run("probe: 2 points", plant, two_points, 0, -1);
-  failures += probeOnly("probe only: flat board", plant, probed, Eigen::Vector2d::Zero());
-  failures += probeOnly("probe only: board 1 deg downhill", downhill, probed, Eigen::Vector2d(downhill.slope, 0.0));
+  failures += run("caught in the move between lines", caught, config, 0, -1);
   {  // Robot 2026-11-23 (triangle_c0p2mm): (1) a given --board-plane from upright peck sits ~0.2 mm above the tilted
      // 6 N lead (must re-anchor height at settle without losing slope); (2) descent lag at kDescend->kPress must not
      // trigger positive-feedback windup in board_follow's follow_dz_.

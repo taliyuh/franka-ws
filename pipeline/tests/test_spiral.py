@@ -64,8 +64,8 @@ def _dry_run(tmp_path, monkeypatch, hole, settings=None, touches="1", heights=Fa
         data["insert"] = {**data["insert"], **settings}
     session = SimpleNamespace(cfg=Config(data), path=session_dir, name="t")
     args = SimpleNamespace(hole=hole, attempts=None, height=None, tip_from=None, turn=0.0, no_joint_correction=True,
-                           slide_dir=None, pattern=None, method="spiral", here=False, dry_run=True,
-                           no_board_correction=True, no_centre=False, search=None, touches=touches)
+                           slide_dir=None, method="spiral", here=False, dry_run=True,
+                           no_board_correction=True, no_centre=False, touches=touches)
     insert.run(session, args, probe_target)
     return calls
 
@@ -80,7 +80,7 @@ def test_dry_run_touches_then_one_spiral(tmp_path, monkeypatch):
     assert _value(spiral, "--posture") == "start" and "--lift-at-end" in spiral and "--hole-xy" in spiral
     assert _value(spiral, "--insert-depth") == f"{float(S['tight_insert_depth_m']):g}"  # 0.2 mm: the tight depth
     assert float(_value(spiral, "--approach")) >= 0.008  # the touches leave the tip at peck_hover above the board
-    assert "--plunge" not in spiral and "--contact-mode" not in spiral
+    assert "--plunge" not in spiral
 
 
 def test_require_corner_in_refuses_spiral(tmp_path, monkeypatch):

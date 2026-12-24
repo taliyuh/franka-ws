@@ -46,13 +46,6 @@ SURFACE_Z = 0.025
 POINTS = np.array([[sx * BOARD_HALF[0], sy * BOARD_HALF[1], SURFACE_Z, 1.0]
                    for sx in (-1, 1) for sy in (-1, 1)] + [[0, 0, SURFACE_Z, 1.0]]).T
 GRAVITY = np.array([0, 0, -1.0])
-# TEST HACK (2026-11-16, to try trajectories while the -x error is investigated):
-# `calibrate` writes board_pose.json with the board moved by this in panda_link0
-# (-x: toward the base). calibration.json keeps the fitted pose unshifted, and
-# `locate` does not shift. Set to 0.0 to turn it off.
-CALIBRATE_BOARD_SHIFT_BASE_M = np.array([0.0, 0.0, 0.0])   # off (was -0.003 on 2026-11-16..18)
-
-
 # ================================================================ chain model
 def chain_model(terms, dq0=None):
     """(parameter count, fit, error, unpack) for a set of chain error terms.
@@ -456,7 +449,7 @@ def _capture_tool(ctx: Context, poses: Path, out: Path, no_ready: bool = False) 
                "--reuse", _cp(ctx, poses),
                "--cameras", _cp(ctx, ctx.cfg.path(e["cameras_config"])),
                "--config", _cp(ctx, ctx.cfg.path(ctx.cfg["robot"]["config"])),
-               "--out", _cp(ctx, out), "--speed-scale", e["speed_scale"], "--no-detect",
+               "--out", _cp(ctx, out), "--speed-scale", e["speed_scale"],
                "--timeout-scale", e.get("timeout_scale", 1.0), *extra,
                own=out.parent, interactive=True)
 
@@ -755,18 +748,12 @@ def make_steps(stage: str) -> list[Step]:
         spread = {w["name"]: corner_distance_mm(cal.base_board(w["q"], w["cam_board"]), base_board)
                   for w in views}
         values = np.array(list(spread.values()))
-        shifted = base_board.copy()
-        shifted[:3, 3] += CALIBRATE_BOARD_SHIFT_BASE_M
         board = {
             "schema_version": 1, "units": "m", "base_frame": "panda_link0", "board_frame": "board",
             "board_surface_z_m": SURFACE_Z,
-            "T_base_board": shifted.tolist(),
-            "test_shift_base_m": CALIBRATE_BOARD_SHIFT_BASE_M.tolist(),
-            "T_base_board_fitted": base_board.tolist(),
+            "T_base_board": base_board.tolist(),
             "frame_note": ("true kinematic frame (calibrated joint offsets applied); "
-                           "probe targets are corrected per hole by `pipeline check/probe`. "
-                           "T_base_board includes test_shift_base_m (a test hack in eye_in_hand.py); "
-                           "T_base_board_fitted is the pose the calibration found"),
+                           "probe targets are corrected per hole by `pipeline check/probe`"),
             "validity_note": ("board pose fitted by `calibrate`; valid only while the board stays "
                               "where it was during calibration. Run `pipeline locate` after it moves."),
             "quality": {"views_used": len(views), "views_fitted": len(views),
@@ -781,11 +768,8 @@ def make_steps(stage: str) -> list[Step]:
         text = json.dumps(board, indent=2)
         (out / BOARD_POSE).write_text(text)
         (ctx.session.path / BOARD_POSE).write_text(text)
-        centre = shifted @ np.array([0, 0, SURFACE_Z, 1])
+        centre = base_board @ np.array([0, 0, SURFACE_Z, 1])
         print(f"  board top centre in base: {np.round(centre[:3] * 1000, 2)} mm")
-        if np.any(CALIBRATE_BOARD_SHIFT_BASE_M):
-            print(f"  WARNING test hack: the board is written {np.round(CALIBRATE_BOARD_SHIFT_BASE_M * 1000, 2)} mm "
-                  "(base x, y, z) away from the fitted pose (CALIBRATE_BOARD_SHIFT_BASE_M in eye_in_hand.py)")
         print(f"  wrote {ctx.session.path / BOARD_POSE} (valid while the board does not move; "
               "`pipeline check/probe` can run now)")
 

@@ -26,7 +26,7 @@ robot:
   manipulation_config: src/panda_calibration/config/board_manipulation.yaml
 
 holes: pipeline/config/holes.yaml
-# Where each peg sits in the printed V-block fingers (franka_fr3_fingers v2);
+# Where each peg sits in the printed V-block fingers (franka_fr3_fingers v3);
 # check/probe place the held peg, of the hole's shape, on the hole.
 grasps: pipeline/config/grasps.yaml
 
@@ -109,26 +109,10 @@ eye_in_hand:
     box_deg: 35.0                     # confine joints 1-6 to +-this around the look pose (needed: wider gives unreachable views)
     seed: 20261012
 
-# ----------------------------------------------------------------- stationary
-# Femto Mega + Femto Bolt fixed in the cell, ArUco tag on the gripper. Launch
-# the cameras with `roslaunch panda_calibration orbbec_4k.launch`.
-stationary:
-  cameras:                    # name: topic namespace
-    mega: /mega_camera
-    bolt: /wrist_camera
-  reference_camera: mega
-  cameras_config: src/panda_calibration/config/cameras_mega_bolt.yaml
-  calibration_poses: pipeline/config/stationary_calibration_poses.txt
-  speed_scale: 0.2
-  # Accepted board-rig calibration (pose-refinement calibrate_stationary_rig.py),
-  # used with two cameras for its validated per-camera rim-bias terms.
-  # null fits without it.
-  rig_calibration: null
-
 # --------------------------------------------------------------------- insert
 # `pipeline insert --hole H`: the probe's approach to start_height_mm above the hole (ROS), then up to `attempts`
 # runs of the tilt search (pipeline/robot_session peg_search tilt-slide, libfranka) with the ROS trajectory
-# controller stopped, each aimed at the best belief of the hole so far; inserted: open the hand, lift lift_m.
+# controller stopped, each aimed by a probability grid of the hole; inserted: open the hand, lift lift_m.
 # Sessions created before 2026-11-21 have no insert section: they use this template's.
 insert:
   # docker-compose.yml + build/peg_search, build/gripper (built in its container). Moved here from
@@ -147,19 +131,12 @@ insert:
   # Peak speeds for free-air joint moves (lift, move, extract/peck transitions); contact speeds stay unchanged.
   free_move_speed_m_s: 0.12
   free_joint_speed_rad_s: 0.7
-  # Holes with at least this clearance: the peck search (peg_search peck, one run) instead of the tilt search
-  # attempts. Robot 2026-11-21, hexagon_c3mm near the base (arm folded): the tilt search's Cartesian impedance lagged
-  # 3-11 mm in z and 2 deg in tilt in free air, libfranka's internal joint position controller 0.2-0.6 mm. Peck: over
-  # each point of a hexagonal grid (nearest the vision hole first) 6 mm above the vision board, peg upright, straight
-  # down at 3 mm/s until contact (the force estimate's fast change, or the tip held back 1 mm) or the tip
-  # peck_insert_depth_m below the board (inserted). Spacing 1.7 mm: the tip within 1 mm of the hole axis somewhere
-  # (a 3 mm clearance hole takes the aligned peg within 1.5 mm).
-  # method: plunge (default): one position-controlled plunge at the vision hole (the peck below, one point). Not in:
+  # method: plunge (default): one position-controlled plunge at the vision hole (peg_search peck). Not in:
   # the board touched touch_offset_m beside the hole along the board's x (between the hole columns): the board height
   # the robot measures there classifies the plunge's contact (on the board, or stuck in the hole mouth: the rectangle
   # 3.4 mm deep on the chamfer, 2026-11-21), and is the plane for up to `attempts` tilt search attempts (no probe);
   # stuck: the first one is a compliant plunge at that spot (the hold presses it in). Before each later attempt the
-  # peg is turned upright at the start height (position control). peck: a grid of plunges. tilt: the old attempts.
+  # peg is turned upright at the start height (position control). spiral: below (insert.spiral).
   method: plunge
   # Holes this tight or tighter get no plunge (0.2 and 0.03 mm; 2026-11-25: the plunge took 5 of 25 at 0.2 mm, each
   # miss ~8-10 s): the board touches only (peck --peck-max-points 0, at least one touch), then the tilt search.
@@ -182,8 +159,6 @@ insert:
   board_touches: 0
   board_height_min_runs: 2
   board_height_min_span_m: 0.04
-  board_max_off_m: 0.0045
-  peck_min_clearance_mm: 2.0   # (not used: --method / method choose)
   peck_insert_depth_m: 0.010
   # Contact: peg_search's own wrench from the joint torque sensors (O_F_ext_hat_K read 0 while moving and jumped
   # when stopping, 2026-11-21: false contacts pulled the rectangle back out of its hole). Its ~15 N step when a
@@ -252,13 +227,11 @@ insert:
   tilt_seat_sigma_m: 0.001
   correction_exclude_tilt_seats: true
   centre_options: []
-  # How the tilt search attempts are aimed (board_pipeline/beliefgrid.py, 2026-11-21; --search): grid: a probability
+  # How the tilt search attempts are aimed (board_pipeline/beliefgrid.py, 2026-11-21): a probability
   # grid of the hole (prior: vision, sigma half the error disc) updated from every attempt's 1 kHz log (missed lines,
   # dips, holds, plunges); each attempt's lines (--line-offsets, in order) planned on it, greedily the strip with the
-  # most probability, until grid_target of it is covered. belief: the last hold or dip (located search). The spiral
-  # keeps belief. grid_p_detect: a line over the hole dips (its miss leaves 1 - this); grid_p_true: a dip, hold or
+  # most probability, until grid_target of it is covered. grid_p_detect: a line over the hole dips (its miss leaves 1 - this); grid_p_true: a dip, hold or
   # plunge result is right.
-  search: grid
   grid_p_detect: 0.8
   grid_p_true: 0.9
   grid_target: 0.95
@@ -274,11 +247,6 @@ insert:
   # Later attempts start lifted to their own start height; with the board plane known, approach = that height
   # above the plane + this.
   approach_known_margin_mm: 1.5
-  # Attempt 1 first goes straight down over the hole (compliant, peg_search) until it feels contact: the tip
-  # 15 mm below the vision board is inserted; a contact plunge_in_depth_mm or more below it is the peg in the
-  # hole mouth (the hold presses it in); higher is the board: back up to the start height and search.
-  plunge: true
-  plunge_in_depth_mm: 3.0
   # Base-frame slide direction preferred among a shape's equivalent leads (2026-11-12: tilting about base y,
   # i.e. sliding along base x, vibrated the wrist at ~45 Hz; base +y worked).
   slide_dir_base_deg: 90.0
@@ -296,9 +264,6 @@ insert:
   # measured tip, l_shape_tip_measured.yaml) it ran 8-9 mm over the hole each time: that corner is ~28 mm from where
   # the fingers hold the L (pressing it turns the L in them?); the elbow is ~15 mm from them.
   lead_group: {l_shape: 1}
-  # Search pattern for every shape: lines (robot-tested, hexagon 2026-11-21) or spiral (the simulation's choice
-  # for hexagon, triangle, rectangle: config/tilt_leads.yaml, not yet working on the robot). null: tilt_leads.yaml's.
-  pattern: lines
   # Line spacing caps (m) on tilt_leads.yaml's (0.7 x the effective dip band, at most 5 mm). Flat leads (round,
   # hexagon): the robot-tested hexagon run used 1 mm, and a flat's band shrinks with the peg's yaw error. Corner leads
   # (triangle, rectangle, L-shape; null: no cap): a vertex dips anywhere over the hole whatever the yaw, its band is
@@ -306,27 +271,18 @@ insert:
   # 1 + 2k, line k covering half a spacing either side of k x spacing, out to the hole error, centred on the dip band.
   max_line_spacing_m: 0.001
   max_corner_line_spacing_m: null
-  # Belief after an attempt that did not insert (the next one starts with the located search about it):
-  # a hold (the peg upright in the hole mouth: the tip on the hole axis) searches located_radius_m about it;
-  # a dip only (the lead over the hole near its rim) dip_radius_m about the lead + peg radius along the slide.
+  # The search after a jam within a run, and how wide a hold is trusted in the grid (at most the error disc): a hold
+  # (the peg upright in the hole mouth, the tip on the hole axis) located_radius_m; one that jammed (the peg wedged in
+  # the hole mouth, not on its axis; robot 2026-11-21, triangle_c1mm: 2.02 mm from the hole) jam_radius_m.
   located_radius_m: 0.002
-  # A hold that jammed (the peg wedged in the hole mouth, not on its axis; robot 2026-11-21, triangle_c1mm: 2.02 mm
-  # from the hole): this radius about it instead.
   jam_radius_m: 0.003
-  # A dip: the hole centre from the dip region (tilt_leads.yaml along_m, band_m), at least this radius, wider across
-  # the slide by the dip band (within the searched disc).
-  dip_radius_m: 0.0035
   # tilt-slide --board-ref-travel (2026-11-23): the slide's first part where the lead is on the board for certain
   # (run-up - near rim - error disc - board_ref_margin_m, at most board_ref_travel_max_m): the board's height follows
   # the lead there and a stall is stiction, not the hole. L-shape 0.2 / 0.03 mm that day: the lead read 0.04-0.08 mm
-  # below the touched plane once sliding, the start's stiction stall became an upright 21 mm from the hole. 0: off
-  # (peg_search built before 2026-11-23 does not know the option).
+  # below the touched plane once sliding, the start's stiction stall became an upright 21 mm from the hole. 0: off.
   board_ref_travel_max_m: 0.002
   board_ref_margin_m: 0.001
-  # Board probe (4 points 25 mm about the hole) on the first attempt; later attempts reuse its plane.
-  probe_points: 4
-  probe_radius_m: 0.025
-  # peg_search options common to every attempt (robot_session README 4b-2/4b-3; the hexagon run of 2026-11-21).
+  # peg_search options common to every attempt (the hexagon run of 2026-11-21).
   peg_search_options: [--force-sign, "-1", --tilt-deg, "4", --lift-tolerance, "0.002",
                        --stiffness, "3000", "3000", "2000", "200", "200", "30", --contact-force, "6",
                        --wiggle-amp-deg, "0.25",
@@ -334,7 +290,7 @@ insert:
                        # move's 5 N start check refused; its tracking and force-change checks still guard it.
                        --posture-max-force, "15",
                        # Its force-change backstop: the estimate drifted 15.01 N in a free 20 mm lift (2026-11-21, twice;
-                       # POSTURE_FINDINGS 5-14 N); the 1.5 mm tip-tracking check is the contact guard.
+                       # 5-14 N in the posture study); the 1.5 mm tip-tracking check is the contact guard.
                        --posture-max-force-change, "25",
                        # A posture move that cannot be planned (near the base, joint 2 at 15 deg) is skipped.
                        --posture-fallback,
@@ -371,8 +327,8 @@ insert:
   # it across the board, at corner_in_near_fraction x the near rim distance within [corner_in_min_m, corner_in_max_m],
   # never past where the lead dips (corner_in_dip_cap). corner_in (insert --corner-in, campaign run --corner-in): auto
   # on the shapes of corner_in_shapes at most corner_in_max_clearance_mm (null: any) once corner_in_min_found_holes
-  # holes of this board pose are found; on any corner / edge shape, found holes or not; off never. Not with the spiral
-  # or method tilt / peck (peg_search needs lines and the touches' board plane). 2026-11-27: triangle, rectangle,
+  # holes of this board pose are found; on any corner / edge shape, found holes or not; off never. Not with the
+  # spiral. 2026-11-27: triangle, rectangle,
   # hexagon robot-tested at 0.2 / 0.03 mm; L-shape started outside with its CAD tip (v3 fingers, ~1.1 mm off) and no
   # board correction. Default since then: every shape but round, every clearance, no found-hole gate.
   # corner_in_attempts caps the attempts on holes at most corner_in_attempts_max_clearance_mm (loose: insert.attempts).
@@ -423,24 +379,6 @@ insert:
   hand_travel_mm: 40.0
   # After a failed attempt the tip goes straight back to start_height_mm above the vision board (peg_search lift, up
   # or down), so every descent starts low: the free-air friction lag grows with its length (2026-11-21).
-  # D3 contact episode (b3d | b1_2stage | rl; null = original B0 tilt-slide).
-  contact_mode: null
-  contact_policy: policies/ft2_hd_520.txt
-  contact_max_clearance_mm: 1.0
-  contact_hold_clamp: true
-  contact_funnel_hold_across: true
-  contact_funnel_max_push_n: 12.0
-  contact_funnel_force_n: 0.0
-  contact_funnel_stall_fraction: 0.2
-  contact_funnel_stall_s: 0.25
-  contact_cmd_smooth_ms: 15.0
-  contact_wrench_window_ms: 50
-  contact_damping_ratio: 0.7
-  contact_corner_in: true
-  contact_on_timeout: retract
-  contact_abort_torque_nm: null
-  contact_abort_force_n: null
-  contact_options: []
   # Path-yaw RL policy (tools/export_path_policy.py, 2026-12-21; insert --path-policy): a table relative to pipeline/
   # of per-hole slide direction (non-round: its leads replace tilt_leads.yaml's; round: a base direction, no random
   # slide) and corner-in start_in_hole_m (over hole_overrides'). Holes not in it: today's path. null / off: none.

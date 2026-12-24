@@ -25,7 +25,7 @@ services:
       - ../:/franka_ws
       # X11 / RViz
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
-      # Hardware devices (Azure Kinect and Femto Bolt over USB)
+      # Hardware devices (Azure Kinect over USB)
       - /dev:/dev:rw
     devices:
       - /dev/dri:/dev/dri

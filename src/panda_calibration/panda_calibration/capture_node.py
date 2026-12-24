@@ -1,13 +1,8 @@
-"""Drive the Panda through the generated calibration poses and record the dataset.
+"""Drive the Panda through a list of joint poses and record a dataset.
 
-Scope is motion + capture: for every pose this records the measured joint
-vector, the resulting ``panda_link0 -> panda_hand_tcp`` transform, and one image plus
-``camera_info`` per camera.  Solving for ``base -> camera`` is left to whatever
-downstream tool you prefer; ``meta.yaml`` states which convention the recorded
-transforms use.
-
-An AprilTag detection runs on every captured image, but purely as a check that
-the tag really was visible -- it is not part of a calibration solve.
+For every pose this records the measured joint vector, the resulting
+``panda_link0 -> panda_hand_tcp`` transform, and one image plus ``camera_info``
+per camera. ``pipeline calibrate`` / ``locate`` plan the poses and solve.
 """
 
 from __future__ import annotations
@@ -24,11 +19,8 @@ import yaml
 from cv_bridge import CvBridge
 from sensor_msgs.msg import CameraInfo, Image
 
-from . import tag as tag_module
-from .cameras import PinholeCamera
-from .context import build_chain, load_camera_set, load_camera_specs, load_config
+from .context import build_chain, load_camera_specs, load_config
 from .kinematics import PANDA_READY, matrix_to_quaternion
-from .pose_generator import PoseGenerator, save_poses
 from .trajectory_client import ArmDriver, spin_once, stamp_seconds
 
 
@@ -91,11 +83,6 @@ class CameraStream:
     def _on_info(self, msg: CameraInfo) -> None:
         self.info = msg
 
-    def grab_fresh_frame(self, discard: int, timeout: float):
-        """Compatibility wrapper returning only the selected image."""
-        record = self.grab_fresh_frame_record(discard, timeout)
-        return None if record is None else record['image']
-
     def grab_fresh_frame_record(self, discard: int, timeout: float,
                                 minimum_header_stamp_s: float | None = None,
                                 minimum_received_monotonic_s: float | None = None):
@@ -146,9 +133,6 @@ class CaptureSession:
 
     # -- setup ------------------------------------------------------------- #
 
-    def wait_for_robot_description(self, timeout: float = 10.0):
-        return robot_description(timeout)
-
     def start_streams(self, camera_specs: dict) -> None:
         for name, spec in camera_specs.items():
             self.streams[name] = CameraStream(name, spec['image_topic'],
@@ -170,8 +154,8 @@ def _pose_record(index: int, target, measured, tcp_pose, joint_names,
     """One dataset row.
 
     ``T_base_tcp`` is computed from the *measured* joints, so a joint that
-    settles slightly off its target costs accuracy in tag visibility but not in
-    the recorded hand pose.
+    settles slightly off its target does not cost accuracy in the recorded
+    hand pose.
     """
     record = {
         'index': int(index),
@@ -267,18 +251,16 @@ def run(session: CaptureSession, chain, poses, args) -> int:
         rospy.logwarn(frame_problem)
 
     capture_config = config['capture']
-    detect = capture_config['detect'] and not args.no_detect
     timestamp_gate = capture_config.get('require_post_settle_timestamp', False)
     require_all_cameras = capture_config.get('require_all_cameras', False)
     image_dir = os.path.join(args.out, 'images')
-    if not args.dry_run:
-        os.makedirs(image_dir, exist_ok=True)
+    os.makedirs(image_dir, exist_ok=True)
 
     records = []
-    detections = []
+    images = []
     failures = []
 
-    sequence = ([] if getattr(args, 'no_ready', False) else [('ready', PANDA_READY)]) + [
+    sequence = ([] if args.no_ready else [('ready', PANDA_READY)]) + [
         (str(i), p) for i, p in enumerate(poses)
     ]
     for label, target in sequence:
@@ -287,8 +269,6 @@ def run(session: CaptureSession, chain, poses, args) -> int:
         if not ok:
             rospy.logerr(f'pose {label}: {message}')
             failures.append(label)
-            if args.stop_on_failure:
-                return 1
             if driver.robot_mode_problem():
                 # No later pose is reachable until the robot is recovered;
                 # keep the poses captured so far.
@@ -306,8 +286,6 @@ def run(session: CaptureSession, chain, poses, args) -> int:
         if settled_state is None:
             rospy.logerr(f'pose {label}: no settled state snapshot')
             failures.append(label)
-            if args.stop_on_failure:
-                return 1
             continue
         record = _pose_record(
             index,
@@ -318,12 +296,6 @@ def run(session: CaptureSession, chain, poses, args) -> int:
             _state_snapshot_record(settled_state),
         )
         record['settle_error'] = round(float(settle_error), 6)
-
-        if args.dry_run:
-            records.append(record)
-            rospy.loginfo(
-                f'  reached, max joint error {record["max_joint_error"]:.4f} rad')
-            continue
 
         per_camera = {}
         capture_error = None
@@ -336,7 +308,7 @@ def run(session: CaptureSession, chain, poses, args) -> int:
             )
             if frame_record is None:
                 rospy.logwarn(f'  {name}: no fresh frame arrived')
-                per_camera[name] = {'detected': False, 'error': 'no frames'}
+                per_camera[name] = {'error': 'no frames'}
                 capture_error = f'{name}: no post-settle frame passed the timestamp gate'
                 continue
             image = frame_record['image']
@@ -346,15 +318,12 @@ def run(session: CaptureSession, chain, poses, args) -> int:
             )
             if joint_bracket is None:
                 capture_error = f'{name}: no joint sample bracketed the image'
-                per_camera[name] = {
-                    'detected': False,
-                    'error': 'no joint sample after image before timeout',
-                }
+                per_camera[name] = {'error': 'no joint sample after image before timeout'}
                 continue
             path = os.path.join(image_dir, f'pose_{index:03d}_{name}.png')
             if not cv2.imwrite(path, image):
                 capture_error = f'{name}: failed to save image'
-                per_camera[name] = {'detected': False, 'error': 'image save failed'}
+                per_camera[name] = {'error': 'image save failed'}
                 continue
             entry = {'image': os.path.relpath(path, args.out)}
             entry.update(_image_timing_record(
@@ -362,14 +331,6 @@ def run(session: CaptureSession, chain, poses, args) -> int:
                 settled_state,
                 joint_bracket,
             ))
-            if detect:
-                detection = tag_module.detect(
-                    image, int(config['tag']['id']), str(config['tag']['family']))
-                entry.update(detection.as_dict())
-                if detection.detected:
-                    cv2.imwrite(
-                        os.path.join(image_dir, f'pose_{index:03d}_{name}_overlay.png'),
-                        tag_module.draw(image, detection))
             per_camera[name] = entry
 
         if capture_error and require_all_cameras:
@@ -377,31 +338,19 @@ def run(session: CaptureSession, chain, poses, args) -> int:
             failures.append(f'pose {index}: {capture_error}')
             return 1
 
-        detections.append({'index': index, 'cameras': per_camera})
+        images.append({'index': index, 'cameras': per_camera})
         records.append(record)
-
-        if detect:
-            seen = [n for n, e in per_camera.items() if e.get('detected')]
-            rospy.loginfo(
-                f'  joint error {record["max_joint_error"]:.4f} rad, '
-                f'tag seen by: {", ".join(seen) if seen else "NONE"}')
-
-    if args.dry_run:
-        rospy.loginfo(
-            f'dry run complete: {len(records)}/{len(poses)} poses reached'
-            + (f', failures: {failures}' if failures else ''))
-        return 1 if failures else 0
+        rospy.loginfo(f'  joint error {record["max_joint_error"]:.4f} rad')
 
     _write_yaml(os.path.join(args.out, 'poses.yaml'),
                 {'convention': 'T_base_tcp maps points in panda_hand_tcp into the '
                                'robot base frame (base_link == panda_link0)',
                  'poses': records})
-    _write_yaml(os.path.join(args.out, 'detections.yaml'), {'poses': detections})
+    _write_yaml(os.path.join(args.out, 'images.yaml'), {'poses': images})
     _write_yaml(os.path.join(args.out, 'meta.yaml'), {
         'base_link': config['robot']['base_link'],
         'tip_link': config['robot']['tip_link'],
         'joint_names': joint_names,
-        'tag': dict(config['tag']),
         'cameras': {name: _camera_info_record(stream.info)
                     for name, stream in session.streams.items()
                     if stream.info is not None},
@@ -416,73 +365,38 @@ def run(session: CaptureSession, chain, poses, args) -> int:
         },
     })
 
-    if detect:
-        undetected = [d['index'] for d in detections
-                      if not any(e.get('detected') for e in d['cameras'].values())]
-        both = sum(1 for d in detections
-                   if all(e.get('detected') for e in d['cameras'].values()))
-        rospy.loginfo(
-            f'captured {len(records)} poses -> {args.out}; '
-            f'tag seen by both cameras in {both}, by none in {len(undetected)}')
-        if undetected:
-            rospy.logwarn(f'  no detection at poses: {undetected}')
-    else:
-        rospy.loginfo(f'captured {len(records)} poses -> {args.out}')
+    rospy.loginfo(f'captured {len(records)} poses -> {args.out}')
     return 1 if failures else 0
+
+
+def load_joint_poses(path: str) -> list:
+    """The joint vectors of a pose list: yaml ``poses: [{joints: [...]}, ...]``."""
+    with open(path, 'r', encoding='utf-8') as handle:
+        return [np.asarray(entry['joints'], dtype=float) for entry in yaml.safe_load(handle)['poses']]
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', default=None)
-    parser.add_argument('--cameras', default=None)
+    parser.add_argument('--cameras', required=True, help='cameras yaml, e.g. config/cameras_azure.yaml')
     parser.add_argument('--out', default='calibration_dataset',
                         help='directory to write the dataset into')
-    parser.add_argument('--poses', type=int, default=None)
-    parser.add_argument('--seed', type=int, default=None)
-    parser.add_argument('--reuse', default=None,
+    parser.add_argument('--reuse', required=True,
                         help='joint poses to drive through (yaml with a poses list)')
-    parser.add_argument('--dry-run', action='store_true',
-                        help='move through the poses without capturing anything')
     parser.add_argument('--speed-scale', type=float, default=1.0,
                         help='scales motion.max_joint_speed; use <1 on hardware')
     parser.add_argument('--timeout-scale', type=float, default=1.0,
-                        help='stretch every wall-clock timeout (sim with RTF < 1)')
-    parser.add_argument('--no-detect', action='store_true',
-                        help='skip the AprilTag visibility check on captured images')
+                        help='stretch every wall-clock timeout')
     parser.add_argument('--no-ready', action='store_true',
                         help='start directly at pose 0 without moving to READY first')
-    parser.add_argument('--stop-on-failure', action='store_true',
-                        help='abort at the first pose the arm fails to reach')
     args = parser.parse_args(argv if argv is not None else _ros_stripped_argv())
 
     config = load_config(args.config)
     camera_specs = load_camera_specs(args.cameras)
-    # Replayed joint targets do not need static camera poses.  The hardware
-    # topic config intentionally contains only image/camera_info topics, and
-    # live CameraInfo messages replace these placeholder values before capture.
-    # Generated-pose capture still needs full camera geometry for visibility
-    # scoring, so retain the strict loader in that path.
-    if args.reuse:
-        cameras = {
-            name: PinholeCamera(
-                name=name,
-                width=1,
-                height=1,
-                fx=1.0,
-                fy=1.0,
-                cx=0.0,
-                cy=0.0,
-                pose=np.eye(4),
-            )
-            for name in camera_specs
-        }
-    else:
-        cameras = load_camera_set(args.cameras)
-
     rospy.init_node('calibration_capture', anonymous=True, disable_signals=True)
     session = CaptureSession(config, args)
     try:
-        urdf = session.wait_for_robot_description()
+        urdf = robot_description()
         if urdf:
             rospy.loginfo('using the live /robot_description')
         else:
@@ -490,36 +404,14 @@ def main(argv=None) -> int:
                 'no /robot_description; falling back to the Panda xacro')
         chain = build_chain(config, urdf)
 
-        if not args.dry_run:
-            session.start_streams(camera_specs)
-            missing = session.wait_for_cameras()
-            if missing:
-                rospy.logerr(f'no image/camera_info from: {missing}')
-                return 1
-            # Live intrinsics win over whatever the config guessed.
-            for name, stream in session.streams.items():
-                cameras[name].apply_camera_info(stream.info)
+        session.start_streams(camera_specs)
+        missing = session.wait_for_cameras()
+        if missing:
+            rospy.logerr(f'no image/camera_info from: {missing}')
+            return 1
 
-        if args.reuse:
-            from .pose_generator import load_joint_poses
-            poses = load_joint_poses(args.reuse)
-            rospy.loginfo(f'replaying {len(poses)} poses from {args.reuse}')
-        else:
-            generator = PoseGenerator(chain, cameras, config)
-            generated = generator.generate(count=args.poses, seed=args.seed)
-            if not generated:
-                rospy.logerr('pose generation produced nothing')
-                return 1
-            if not args.dry_run:
-                os.makedirs(args.out, exist_ok=True)
-                save_poses(os.path.join(args.out, 'generated_poses.yaml'),
-                           generated, config, cameras)
-            visible = sum(1 for p in generated if len(p.visible_cameras) == len(cameras))
-            rospy.loginfo(
-                f'generated {len(generated)} poses '
-                f'({visible} visible to every camera)')
-            poses = [p.joints for p in generated]
-
+        poses = load_joint_poses(args.reuse)
+        rospy.loginfo(f'replaying {len(poses)} poses from {args.reuse}')
         return run(session, chain, poses, args)
     finally:
         for stream in session.streams.values():

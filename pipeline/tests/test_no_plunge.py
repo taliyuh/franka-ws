@@ -13,11 +13,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from board_pipeline import campaign, insert  # noqa: E402
-from board_pipeline.config import Config, load_yaml  # noqa: E402
+from board_pipeline.config import Config  # noqa: E402
+from tests.test_insert import plunge_then_tilt  # noqa: E402
 
-PIPELINE = Path(__file__).resolve().parents[1]
 S = Config.template()["insert"]
-TABLE = load_yaml(PIPELINE / "config" / "tilt_leads.yaml")["holes"]
 
 
 def _tool():  # as tests/test_insert.py's
@@ -42,8 +41,8 @@ def _dry_run(tmp_path, monkeypatch, hole):
     monkeypatch.setattr(insert.ros, "container_path", lambda cfg, p: f"/c/{Path(p).name}")
     session = SimpleNamespace(cfg=Config(dict(Config.template().data)), path=session_dir, name="t")
     args = SimpleNamespace(hole=hole, attempts=None, height=None, tip_from=None, turn=0.0, no_joint_correction=True,
-                           slide_dir=None, pattern=None, method="plunge", here=False, dry_run=True,
-                           no_board_correction=True, no_centre=False, search=None, touches="0")
+                           slide_dir=None, method="plunge", here=False, dry_run=True,
+                           no_board_correction=True, no_centre=False, touches="0")
     insert.run(session, args, probe_target)
     return seen["argv"]
 
@@ -70,13 +69,8 @@ def test_touch_only_run_is_logged_as_touch_and_not_counted(tmp_path, monkeypatch
         (out / name).write_text(json.dumps(touched if argv[1] == "peck" else attempt))
         return 0
 
-    monkeypatch.setattr(insert, "peg_search", fake)
-    monkeypatch.setattr(insert, "robot_program", lambda *a, **k: 0)
-    summary = {"attempts": [], "inserted": False}
-    drop = ["ip", "peck", "/insert/peck.csv", "--peck-max-points", "0", "--result", "/insert/peck.json"]
-    ok = insert._plunge_then_tilt(None, S, tmp_path, drop, ["--result-placeholder"], summary, 1, 6.0,
-                                  np.array([0.452, -0.0166, 0.0065]), np.array([0.43, -0.0166, 0.0065]),
-                                  TABLE["triangle_c0p2mm"]["leads"][0], 0.002, plunge=False)
+    ok, summary = plunge_then_tilt(monkeypatch, tmp_path, fake, "triangle_c0p2mm", 1, [0.452, -0.0166, 0.0065],
+                                   [0.43, -0.0166, 0.0065], plunge=False)
     out = capsys.readouterr().out
     assert ok
     assert summary["attempts"][0]["method"] == "touch"

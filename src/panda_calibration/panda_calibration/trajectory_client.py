@@ -74,9 +74,7 @@ class ArmDriver:
 
         self._lock = threading.Lock()
         self._positions = None
-        self._velocities = None
         self._stamp = 0.0
-        self._state_stamp_s = None
         self._joint_history = deque(maxlen=20000)
         self._last_settled_state = None
         self._preferred_state_seen = False
@@ -149,17 +147,11 @@ class ArmDriver:
         if not all(name in index for name in self.joint_names):
             return False
         positions = np.array([msg.position[index[n]] for n in self.joint_names])
-        if len(msg.velocity) == len(msg.position):
-            velocities = np.array([msg.velocity[index[n]] for n in self.joint_names])
-        else:
-            velocities = np.zeros(len(self.joint_names))
         received = time.monotonic()
         header_stamp = stamp_seconds(msg.header.stamp)
         with self._lock:
             self._positions = positions
-            self._velocities = velocities
             self._stamp = received
-            self._state_stamp_s = header_stamp
             self._joint_history.append({
                 'header_stamp_s': float(header_stamp),
                 'received_monotonic_s': float(received),
@@ -199,10 +191,6 @@ class ArmDriver:
             return (None if self._measured_tcp_pose is None
                     else self._measured_tcp_pose.copy())
 
-    @property
-    def last_measured_tcp_pose_frame(self):
-        return self._measured_tcp_pose_frame
-
     def robot_mode_problem(self):
         """Why franka_control cannot move the arm right now, or None.
 
@@ -228,15 +216,6 @@ class ArmDriver:
     def positions(self):
         with self._lock:
             return None if self._positions is None else self._positions.copy()
-
-    @property
-    def velocities(self):
-        with self._lock:
-            return None if self._velocities is None else self._velocities.copy()
-
-    @property
-    def state_stamp_s(self):
-        return self._state_stamp_s
 
     @property
     def state_received_monotonic_s(self):

@@ -6,7 +6,6 @@ import os
 
 import yaml
 
-from .cameras import load_cameras
 from .kinematics import Chain
 
 PACKAGE = 'panda_calibration'
@@ -41,20 +40,9 @@ def load_config(path: str | None = None) -> dict:
         return yaml.safe_load(f)
 
 
-def camera_config_path(path: str | None = None) -> str:
-    if path is None:
-        raise ValueError('a cameras yaml is required (--cameras), e.g. config/cameras_azure.yaml')
-    return path
-
-
-def load_camera_set(path: str | None = None) -> dict:
-    """``{name: PinholeCamera}`` from a cameras yaml."""
-    return load_cameras(camera_config_path(path))
-
-
-def load_camera_specs(path: str | None = None) -> dict:
-    """The raw yaml entries, which also carry the image/camera_info topic names."""
-    with open(camera_config_path(path), 'r', encoding='utf-8') as handle:
+def load_camera_specs(path: str) -> dict:
+    """``{name: {image_topic, camera_info_topic}}`` from a cameras yaml."""
+    with open(path, 'r', encoding='utf-8') as handle:
         return yaml.safe_load(handle)['cameras']
 
 
@@ -63,8 +51,7 @@ def build_chain(config: dict, urdf_xml: str | None = None) -> Chain:
     xacro on the Panda description (offline solves, or when no robot launch is
     running)."""
     robot = config['robot']
-    kinematic_base_link = robot.get('kinematic_base_link', robot['base_link'])
     if urdf_xml:
         return Chain.from_urdf(urdf_xml, robot['base_link'], robot['tip_link'])
-    return Chain.from_xacro(resolve(robot['xacro']), kinematic_base_link, robot['tip_link'],
+    return Chain.from_xacro(resolve(robot['xacro']), robot['base_link'], robot['tip_link'],
                             mappings=robot.get('xacro_mappings'))

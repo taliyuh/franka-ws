@@ -7,7 +7,7 @@
     Franka Panda (FER, system 4.2.x, ROS Noetic) tools for the board pipeline:
     drives the arm through calibration poses with franka_ros'
     position_joint_trajectory_controller and records camera frames + measured
-    joints, solves eye-to-hand calibrations, and probes board holes.
+    joints, and probes board holes.
   </description>
   <maintainer email="bartlomiej.hryniewski@gmail.com">bartek</maintainer>
   <license>Apache-2.0</license>
@@ -25,7 +25,6 @@
   <exec_depend>control_msgs</exec_depend>
   <exec_depend>controller_manager_msgs</exec_depend>
   <exec_depend>franka_msgs</exec_depend>
-  <exec_depend>franka_gripper</exec_depend>
   <exec_depend>moveit_msgs</exec_depend>
   <exec_depend>cv_bridge</exec_depend>
   <exec_depend>tf2_ros</exec_depend>

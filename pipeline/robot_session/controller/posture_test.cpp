@@ -1,5 +1,5 @@
 // arm_angle.h without a robot: ./posture_test
-// The FK's Jacobian, the arm angle against posture.py, and the self-motion from robot start postures
+// The FK's Jacobian, the arm angle against reference values, and the self-motion from robot start postures
 // (logs/ts21_*, hand guided) to the arm angle peg_search holds by default (0) and +-10 deg about it.
 
 #include <cstdio>
@@ -19,7 +19,7 @@ void check(bool ok, const std::string& what) {
   failures += ok ? 0 : 1;
 }
 
-// peg_search's --tcp tip: the hand frame (flange -45 deg about z), tip at (0, -0.01649, 0.1424) in it.
+// peg_search's TCP: the hand frame (flange -45 deg about z), tip at (0, -0.01649, 0.1424) in it.
 Eigen::Affine3d flangeToTip() {
   Eigen::Affine3d t = Eigen::Affine3d::Identity();
   t.rotate(Eigen::AngleAxisd(-M_PI / 4.0, Eigen::Vector3d::UnitZ()));
@@ -39,7 +39,7 @@ int main() {
   const Eigen::Affine3d flange = arm_angle::frames(home)[7];
   check(std::abs(flange.linear().col(2).z() + 1.0) < 1e-9, "flange z axis points down at q_home");
 
-  // Start postures from the robot logs and posture.py's arm angle for them.
+  // Start postures from the robot logs and their arm angles.
   struct Start {
     const char* name;
     Vector7d q;
@@ -73,7 +73,7 @@ int main() {
   for (const Start& start : starts) {
     std::cout << start.name << std::endl;
     const double psi = arm_angle::psi(start.q);
-    check(std::abs(psi / deg - start.psi_deg) < 0.01, "arm angle " + std::to_string(psi / deg) + " deg = posture.py's");
+    check(std::abs(psi / deg - start.psi_deg) < 0.01, "arm angle " + std::to_string(psi / deg) + " deg, the reference");
     const Eigen::Affine3d pose = arm_angle::tcp(start.q, f_t_ee);
     try {
       const arm_angle::Path path = arm_angle::walk(start.q, f_t_ee, 0.0, 0.15);

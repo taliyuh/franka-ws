@@ -1,4 +1,4 @@
-// The toy plant of tilt_slide_test.cpp and contact_robot_test.cpp (not physics; tilt_insertion.py is the simulation): the board top is z = 0; while
+// The toy plant of tilt_slide_test.cpp (not physics; tilt_insertion.py is the simulation): the board top is z = 0; while
 // pressing, dry friction holds the tip `lag` behind the target; the lead point dips `dip` into
 // the hole only within `band` of the hole axis across the slide (the band tilt_insertion.py
 // finds), where the far wall stops it and centres it; an upright peg within the clearance of
@@ -11,8 +11,7 @@
 // slope: the board top is z = slope x (tilted about y; the robot's 2026-11-19 rectangle holes ~1 deg). slot: the
 // hole goes on along +x (no far wall: the lead slides on dipped). caught: the tip does not move sideways in the
 // move between lines (a peg caught on the board). tilted_hole: the hole's axis is the tilted board's normal (an
-// upright peg goes in only along it). pit: the board top is pit_depth lower within pit_radius of pit (a hole or an
-// edge under a probe point).
+// upright peg goes in only along it).
 
 #pragma once
 
@@ -36,8 +35,6 @@ struct Plant {
   bool jam_seen = false;
   double wedge = 0.0;  // > 0: the peg wedges this deep until an upward push lifts it 1 mm
   bool wedged = false, freed = false;
-  bool in_hole = false;  // starts inserted; a target above the tip lifts it out
-  bool stuck = false;  // and the hole holds it
   double stiction = 0.0;  // > 0: z moves only when the target is this far off (Coulomb, z spring)
   double tilt_stiction = 0.0;  // > 0: the tilt moves only when its target is this far off (rad; joint stiction)
   double model_bias = 0.0;  // N added to the force estimate's z everywhere (the load model's error)
@@ -50,7 +47,6 @@ struct Plant {
   // lets go in the slide (the moving joints): the stall taken for contact, then the slide sinks.
   bool sticky_air = false;
   double friction_fext = 0.7;
-  double fk_tilt = 0.0;  // rad about y: the kinematics' error (reported = true + fk_tilt; commands likewise)
   double yaw = 0.0;  // rad about z
   double hole_yaw = 0.0;
   double yaw_wall = 0.035;  // rad
@@ -64,9 +60,6 @@ struct Plant {
   bool slot = false;
   bool caught = false;
   bool tilted_hole = false;
-  Eigen::Vector2d pit{0.0, 0.0};
-  double pit_radius = 0.0;
-  double pit_depth = 0.0;
 
   Eigen::Vector3d p{0.0, 0.0, 0.002};
   double phi = 0.0;
@@ -76,7 +69,7 @@ struct Plant {
   double aligned = 0.0;  // s upright within 0.004 rad (passing through it while turning does not insert)
 
   Eigen::Matrix3d rotation(const Eigen::Matrix3d& start) const {
-    return Eigen::AngleAxisd(phi + fk_tilt, Eigen::Vector3d::UnitY()).toRotationMatrix() *
+    return Eigen::AngleAxisd(phi, Eigen::Vector3d::UnitY()).toRotationMatrix() *
            Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix() * start;
   }
 
@@ -85,7 +78,7 @@ struct Plant {
     const Eigen::Matrix3d r = c.rotation_d * start.transpose();
     const double yaw_d = std::atan2(r(1, 0) - r(0, 1), r(0, 0) + r(1, 1));
     const Eigen::AngleAxisd commanded(r * Eigen::AngleAxisd(-yaw_d, Eigen::Vector3d::UnitZ()).toRotationMatrix());
-    const double phi_d = commanded.angle() * commanded.axis().y() - fk_tilt;
+    const double phi_d = commanded.angle() * commanded.axis().y();
     yaw += (yaw_d - yaw) * dt / 0.05;
     yaw_target = yaw_d;
     if (inserted) {
@@ -152,14 +145,7 @@ struct Plant {
         inserted = true;
       }
     }
-    if (inserted && in_hole && stuck) {
-      // held in the hole
-    } else if (inserted && in_hole && z_free > p.z()) {
-      p.z() = z_free;
-      if (p.z() > 0.0) {
-        inserted = in_hole = false;
-      }
-    } else if (inserted && lock > 0.0 && !unlocked && p.z() <= -lock) {
+    if (inserted && lock > 0.0 && !unlocked && p.z() <= -lock) {
       if (!locked) {
         locked = true;
         lock_phi = phi;
@@ -189,7 +175,7 @@ struct Plant {
   double support() const { return (dipped ? -dip : 0.0) + dip_support(); }
   double dip_support() const {
     const Eigen::Vector2d lead(p.x() + peg_radius * std::cos(phi), p.y());
-    return peg_radius * std::sin(phi) + slope * lead.x() - ((lead - pit).norm() < pit_radius ? pit_depth : 0.0);
+    return peg_radius * std::sin(phi) + slope * lead.x();
   }
 };
 

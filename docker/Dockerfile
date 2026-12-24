@@ -44,15 +44,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # franka_ros build deps not in desktop-full (franka_gazebo: boost_sml)
     ros-noetic-boost-sml \
     ros-noetic-combined-robot-hw \
-    # OrbbecSDK_ROS1 (Femto Mega / Bolt)
-    ros-noetic-backward-ros \
-    ros-noetic-image-geometry \
-    libgflags-dev \
-    nlohmann-json3-dev \
-    libgoogle-glog-dev \
-    libdw-dev \
-    libusb-1.0-0-dev \
-    libudev-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # colcon from PyPI: builds the catkin packages of the workspace and keeps the
@@ -94,7 +85,7 @@ RUN git clone --recursive --depth 1 -b ${LIBFRANKA_VERSION} \
     && rm -rf /tmp/libfranka
 
 # ---------------------------------------------------------------------------
-# Underlay: franka_ros, panda_moveit_config and the camera drivers
+# Underlay: franka_ros, panda_moveit_config and the camera driver
 # ---------------------------------------------------------------------------
 # Built into the image rather than kept as checkouts in src/: none of them
 # needs local changes for the Panda (the 4K camera settings live in
@@ -102,11 +93,9 @@ RUN git clone --recursive --depth 1 -b ${LIBFRANKA_VERSION} \
 #   franka_ros 0.10.2           franka_control, franka_gripper, franka_gazebo, ...
 #   panda_moveit_config 0.8.1   move_group for /compute_ik (needs franka_description >= 0.10)
 #   Azure_Kinect_ROS_Driver     melodic branch (the ROS 1 driver; builds on Noetic)
-#   OrbbecSDK_ROS1 v2.10.6      Femto Mega / Femto Bolt
 ARG FRANKA_ROS_VERSION=0.10.2
 ARG PANDA_MOVEIT_CONFIG_VERSION=0.8.1
 ARG AZURE_DRIVER_COMMIT=62c740603bedbdaf373dc81ec521f791bc0bad0d
-ARG ORBBEC_ROS1_VERSION=v2.10.6
 WORKDIR /opt/franka_underlay
 # Adds color_exposure_us (manual colour exposure) to the ROS 1 Azure driver.
 COPY azure_color_exposure.patch /tmp/azure_color_exposure.patch
@@ -116,7 +105,6 @@ RUN mkdir -p src \
     && git clone -b melodic https://github.com/microsoft/Azure_Kinect_ROS_Driver.git src/Azure_Kinect_ROS_Driver \
     && git -C src/Azure_Kinect_ROS_Driver checkout ${AZURE_DRIVER_COMMIT} \
     && patch -d src/Azure_Kinect_ROS_Driver -p1 < /tmp/azure_color_exposure.patch \
-    && git clone --depth 1 -b ${ORBBEC_ROS1_VERSION} https://github.com/orbbec/OrbbecSDK_ROS1.git src/OrbbecSDK_ROS1 \
     && rm -rf src/*/.git
 # rosdep fills in whatever the list above missed. libfranka is skipped: the
 # apt ros-noetic-libfranka would shadow the 0.9.2 build above.

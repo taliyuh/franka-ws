@@ -281,7 +281,7 @@ def _insert_args(args, hole: str, park: bool = False, no_board_correction_holes=
                  attempts: int | None = None, no_centre: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
         hole=hole, attempts=attempts, height=None, tip_from=None, turn=0.0,
-        no_joint_correction=False, slide_dir=None, pattern=None, search=None, method=None,
+        no_joint_correction=False, slide_dir=None, method=None,
         touches=None,
         no_board_correction=bool(getattr(args, "no_board_correction", False)
                                  or hole in (no_board_correction_holes or ())),

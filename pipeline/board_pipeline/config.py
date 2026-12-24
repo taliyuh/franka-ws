@@ -10,7 +10,6 @@ import yaml
 PIPELINE_DIR = Path(__file__).resolve().parents[1]
 WORKSPACE = PIPELINE_DIR.parent
 TEMPLATE = PIPELINE_DIR / "config" / "pipeline.yaml"
-SETUPS = ("eye_in_hand", "stationary")
 
 
 class PipelineError(Exception):
@@ -36,10 +35,6 @@ class Config:
         return self.data[key]
 
     @property
-    def setup(self) -> str:
-        return self.data["setup"]
-
-    @property
     def workspace(self) -> Path:
         """The folder containing pipeline/; never stored, so a workspace can be moved."""
         return WORKSPACE
@@ -57,7 +52,3 @@ class Config:
     def pose_refinement(self) -> Path:
         return self.path(os.environ.get("PIPELINE_POSE_REFINEMENT")
                          or self.data["paths"]["pose_refinement"])
-
-    @property
-    def setup_config(self) -> dict:
-        return self.data[self.setup]

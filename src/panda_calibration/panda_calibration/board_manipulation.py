@@ -7,11 +7,6 @@ franka_ros' ``position_joint_trajectory_controller`` (libfranka joint position
 interface) as a single-point quintic; an effort-mode trajectory controller is
 not accepted for probing, because it settles with a load-dependent residual.
 
-With ``--record FILE`` (``pipeline accuracy``) every attempt of every move is
-written to FILE: the commanded TCP pose and joints and where the arm settled
-(see probe_accuracy.py). The arm then also holds at the bottom when the descent
-reaches the target, for photos, and asks for a note before it retracts.
-
 The Panda is redundant, so one TCP pose has many joint solutions. ``--ik-seed``
 names the one the caller planned for (``pipeline check/probe`` pass the joints
 their board target was corrected at): every IK starts there and must stay
@@ -35,7 +30,6 @@ from geometry_msgs.msg import PoseStamped
 from moveit_msgs.msg import MoveItErrorCodes
 from moveit_msgs.srv import GetPositionIK, GetPositionIKRequest
 
-from . import probe_accuracy
 from .capture_node import robot_description
 from .context import build_chain, default_config_path, load_config
 from .board_pose import (
@@ -128,7 +122,6 @@ class BoardManipulation:
         self.local_chain = None
         self.kinematic_chain = None
         self.use_moveit_ik = False
-        self.recorder = None   # probe_accuracy.Recorder with --record
         # The joint solution every IK must stay near: --ik-seed at first, then
         # the last accepted solution. None (a plain run without --ik-seed)
         # leaves the first IK free, seeded at the current joints as before.
@@ -138,9 +131,6 @@ class BoardManipulation:
 
     def shutdown(self) -> None:
         self.driver.shutdown()
-
-    def wait_for_robot_description(self, timeout=10.0):
-        return robot_description(timeout)
 
     def ik_available(self, timeout: float) -> bool:
         try:
@@ -168,7 +158,7 @@ class BoardManipulation:
                 'no /joint_states received; start the robot MoveIt stack first')
             return False
         self.use_moveit_ik = self.ik_available(2.0)
-        urdf_xml = self.wait_for_robot_description()
+        urdf_xml = robot_description()
         if urdf_xml:
             rospy.loginfo(
                 'using live /robot_description for local TCP IK/FK')
@@ -190,7 +180,8 @@ class BoardManipulation:
         rospy.loginfo('robot state and IK are ready')
         return True
 
-    def _lookup(self, base_frame: str):
+    def current_tcp_pose(self, base_frame: str) -> np.ndarray:
+        """Return the latest live TCP pose in *base_frame* from TF."""
         source_frame = self.args.ik_link
         deadline = time.monotonic() + 2.0
         while not rospy.is_shutdown() and time.monotonic() < deadline:
@@ -200,16 +191,7 @@ class BoardManipulation:
         else:
             raise RuntimeError(
                 f'no TF transform from {base_frame!r} to {source_frame!r}')
-        return self.tf_buffer.lookup_transform(base_frame, source_frame, rospy.Time(0))
-
-    def current_tcp_position(self, base_frame: str) -> np.ndarray:
-        """Return the live TCP position in *base_frame* from TF."""
-        translation = self._lookup(base_frame).transform.translation
-        return np.array([translation.x, translation.y, translation.z], dtype=float)
-
-    def current_tcp_pose(self, base_frame: str) -> np.ndarray:
-        """Return the latest live TCP pose in *base_frame* from TF."""
-        transform = self._lookup(base_frame)
+        transform = self.tf_buffer.lookup_transform(base_frame, source_frame, rospy.Time(0))
         translation = transform.transform.translation
         rotation = transform.transform.rotation
         return make_transform(
@@ -314,13 +296,8 @@ class BoardManipulation:
             pose: np.ndarray,
             frame_id: str,
             speed_scale: float,
-            pose_validator: Callable[[np.ndarray], None] | None = None,
-            record: dict | None = None) -> None:
-        """Move to a Cartesian pose, correcting only a bounded measured residual.
-
-        *record* names the move for the recorder (``phase`` and, while descending,
-        ``depth_mm``); every attempt is then recorded, the uncorrected first one too.
-        """
+            pose_validator: Callable[[np.ndarray], None] | None = None) -> None:
+        """Move to a Cartesian pose, correcting only a bounded measured residual."""
         motion = self.config['motion']
         maximum_translation_error = float(motion['max_cartesian_position_error_m'])
         maximum_rotation_error = float(motion['max_cartesian_rotation_error_rad'])
@@ -331,8 +308,6 @@ class BoardManipulation:
             motion.get('cartesian_correction_window_rad', maximum_rotation_error))
         desired_pose = pose.copy()
         command_pose = desired_pose.copy()
-        move = (self.recorder.start_move(**record)
-                if self.recorder is not None and record is not None and not self.args.dry_run else None)
 
         for attempt in range(correction_attempts + 1):
             if pose_validator is not None:
@@ -362,10 +337,6 @@ class BoardManipulation:
                 f'{rotation_error:.6f} rad'
                 + (f' (correction {attempt}/{correction_attempts})'
                    if correction_attempts else ''))
-            if move is not None:
-                entry = self.recorder.attempt(move, attempt + 1, desired_pose, command_pose, joints,
-                                              self.driver.positions, actual_pose, ok, message)
-                rospy.loginfo(probe_accuracy.describe(record['phase'], entry))
 
             if ok and (translation_error <= maximum_translation_error
                        and rotation_error <= maximum_rotation_error):
@@ -401,19 +372,13 @@ class BoardManipulation:
         raise RuntimeError('Cartesian correction loop ended unexpectedly')
 
 
-def wait_for_enter(stop_event: threading.Event, typed: list | None = None) -> None:
-    """Set *stop_event* when the operator presses Enter during descent; keep the line in *typed*."""
+def wait_for_enter(stop_event: threading.Event) -> None:
+    """Set *stop_event* when the operator presses Enter during descent."""
     try:
-        line = input('Descending. Press Enter to stop at the current height... ')
+        input('Descending. Press Enter to stop at the current height... ')
     except EOFError:
         return
-    if typed is not None:
-        typed.append(line)
     stop_event.set()
-
-
-PHOTO_PROMPT = ('Take the photos, then type what you see (optional, e.g. "in", "touches the +x edge") '
-                'and press Enter to retract. Ctrl-C leaves the arm here and exits.')
 
 
 def load_manipulation_config(path: str | None) -> dict:
@@ -455,18 +420,11 @@ def main(argv=None) -> int:
     parser.add_argument('--stay', action='store_true',
                         help='end the descent at the target (or at an Enter) and exit holding there, no retract '
                              '(`pipeline insert` hands the arm over to the tilt search)')
-    parser.add_argument('--record', metavar='FILE',
-                        help='write the commanded and measured TCP pose and joints of every move to FILE '
-                             '(YAML, see probe_accuracy.py); the arm then also holds at the bottom when '
-                             'the descent reaches the target, for photos, and asks for a note before '
-                             'it retracts')
     args = parser.parse_args(argv if argv is not None else rospy.myargv(sys.argv)[1:])
     if args.watch and not args.where:
         parser.error('--watch needs --where')
-    if args.record and (args.dry_run or args.where):
-        parser.error('--record needs a probe that moves (not --dry-run or --where)')
-    if args.stay and (args.record or args.where):
-        parser.error('--stay excludes --record and --where')
+    if args.stay and args.where:
+        parser.error('--stay excludes --where')
 
     try:
         base_frame, board_transform, surface_z = load_board_pose(args.board_pose)
@@ -540,9 +498,6 @@ def main(argv=None) -> int:
                     return 0
                 time.sleep(0.5)  # the subscriber threads keep the measured pose fresh
         print(f'current {pen_tip()}', flush=True)
-        if args.record:
-            node.recorder = probe_accuracy.Recorder(
-                args.record, base_frame, board_transform, board_point, target, pen_tip_offset)
         configured_staging_z = probe.get('staging_z_m')
         if args.staging_z is not None:
             staging_z = float(args.staging_z)
@@ -592,7 +547,7 @@ def main(argv=None) -> int:
             f'{staging_clearance * 1000:.1f} mm)')
         node.move_cartesian_pose(
             staging, base_frame, float(probe['approach_speed_scale']),
-            pose_validator=validate_pen_clearance, record={'phase': 'approach'})
+            pose_validator=validate_pen_clearance)
         if not args.dry_run:
             rospy.loginfo(f'at the approach pose; {pen_tip()}')
         if args.dry_run:
@@ -607,9 +562,7 @@ def main(argv=None) -> int:
             f'{float(probe["descent_speed_scale"]):.3f} speed scale '
             f'(limit {descent_limit * 1000:.1f} mm)')
         stop_event = threading.Event()
-        typed = []
-        reader = threading.Thread(target=wait_for_enter, args=(stop_event, typed), daemon=True)
-        reader.start()
+        threading.Thread(target=wait_for_enter, args=(stop_event,), daemon=True).start()
         descended = 0.0
         while descended < descent_limit - 1e-9 and not stop_event.is_set():
             step = min(segment, descent_limit - descended)
@@ -626,18 +579,16 @@ def main(argv=None) -> int:
                 next_pose,
                 base_frame,
                 float(probe['descent_speed_scale']),
-                pose_validator=validate_pen_clearance,
-                record={'phase': 'descent', 'depth_mm': (descended + step) * 1000})
+                pose_validator=validate_pen_clearance)
             descended += step
             rospy.loginfo(f'descended {descended * 1000:.1f} mm; {pen_tip()}')
 
-        recorder = node.recorder
         reached = not stop_event.is_set()
         if args.stay:
             rospy.loginfo(f'{"reached the target" if reached else "stopped"} after {descended * 1000:.1f} mm; '
                           f'holding here (--stay); {pen_tip()}')
             return 0
-        if reached and recorder is None:
+        if reached:
             rospy.logerr('maximum descent reached without an operator stop')
             rospy.logwarn('retracting to the configured approach pose')
             node.move_cartesian_pose(
@@ -647,40 +598,18 @@ def main(argv=None) -> int:
                 pose_validator=validate_pen_clearance)
             rospy.loginfo(f'retracted; {pen_tip()}')
             return 1
-        rospy.loginfo(f'{"reached the target" if reached else "stopped"} after {descended * 1000:.1f} mm; '
-                      f'holding position; {pen_tip()}')
-        if recorder is None:
-            input('Press Enter to retract along the approach path, or Ctrl-C to hold... ')
-        else:
-            recorder.hold(probe_accuracy.TARGET_REACHED if reached else probe_accuracy.OPERATOR_STOP,
-                          descended * 1000, node.driver.positions, node.measured_tcp(base_frame))
-            print(f"\n>>> {recorder.data['hole']}: holding for photos, {descended * 1000:.1f} mm down, "
-                  f"{time.strftime('%H:%M:%S')} <<<\n{PHOTO_PROMPT}", flush=True)
-            if reached:
-                # The descent's Enter reader still waits for a line: it takes the note.
-                while reader.is_alive():
-                    reader.join(0.2)
-                note = typed[0] if typed else ''
-            else:
-                note = input('> ')
-            recorder.note(note)
+        rospy.loginfo(f'stopped after {descended * 1000:.1f} mm; holding position; {pen_tip()}')
+        input('Press Enter to retract along the approach path, or Ctrl-C to hold... ')
         node.move_cartesian_pose(
             staging,
             base_frame,
             float(probe['approach_speed_scale']),
-            pose_validator=validate_pen_clearance,
-            record={'phase': 'retract'})
+            pose_validator=validate_pen_clearance)
         rospy.loginfo(f'retracted; {pen_tip()}')
-        if recorder is not None:
-            recorder.finish('done')
         return 0
     except KeyboardInterrupt:
-        if node.recorder is not None:
-            node.recorder.finish('interrupted', 'Ctrl-C')
         return 0 if args.where else 130
     except RuntimeError as error:
-        if node.recorder is not None:
-            node.recorder.finish('aborted', str(error))
         if not rospy.is_shutdown():
             rospy.logerr(f'aborted: {error}')
         else:

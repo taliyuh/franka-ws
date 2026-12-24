@@ -1,7 +1,7 @@
 """Session directories and the resumable step runner.
 
-A session is one directory under sessions/ holding everything one setup
-produces:
+A session is one directory under sessions/ holding everything one calibration
+of the cell produces:
 
     sessions/<name>/
       config.yaml            settings snapshot (copied from pipeline/config)
@@ -35,12 +35,11 @@ from typing import Callable
 import yaml
 
 from board_pipeline import timeline
-from board_pipeline.config import SETUPS, Config, PipelineError, load_yaml
+from board_pipeline.config import Config, PipelineError, load_yaml
 
 DONE = ".done"
 CALIBRATION = "calibration.json"
 BOARD_POSE = "board_pose.json"
-TARGETS = "targets"
 REUSED = "REUSED_FROM"
 
 
@@ -78,7 +77,7 @@ class Session:
         if name is None:
             link = cls.current_link(cfg)
             if not link.is_symlink():
-                raise PipelineError("no current session; create one with `pipeline new --setup ...`")
+                raise PipelineError("no current session; create one with `pipeline new`")
             path = link.resolve()
         else:
             path = cfg.sessions_dir / name
@@ -87,12 +86,10 @@ class Session:
         return cls(path)
 
     @classmethod
-    def create(cls, cfg: Config, setup: str, name: str | None, calib_from: "Session | None") -> "Session":
-        if setup not in SETUPS:
-            raise PipelineError(f"setup must be one of {SETUPS}")
+    def create(cls, cfg: Config, name: str | None, calib_from: "Session | None") -> "Session":
         cfg.sessions_dir.mkdir(parents=True, exist_ok=True)
         if name is None:
-            base = f"{datetime.now():%Y-%m-%d}_{setup}"
+            base = f"{datetime.now():%Y-%m-%d}_eye_in_hand"
             name, n = base, 2
             while (cfg.sessions_dir / name).exists():
                 name, n = f"{base}_{n}", n + 1
@@ -102,16 +99,12 @@ class Session:
         if path.exists():
             raise PipelineError(f"session {name!r} already exists; pick another name or `pipeline use {name}`")
         if calib_from is not None:
-            if calib_from.cfg.setup != setup:
-                raise PipelineError(f"{calib_from.name} is a {calib_from.cfg.setup} session, not {setup}")
             if not (calib_from.path / CALIBRATION).exists():
                 raise PipelineError(f"{calib_from.name} has no {CALIBRATION}; run `pipeline calibrate` there first")
         path.mkdir()
-        data = dict(cfg.data)
-        data["setup"] = setup
         (path / "config.yaml").write_text(
             f"# Settings snapshot for session {name}, created {datetime.now():%Y-%m-%d %H:%M}.\n"
-            + yaml.safe_dump(data, sort_keys=False))
+            + yaml.safe_dump(cfg.data, sort_keys=False))
         session = cls(path)
         if calib_from is not None:
             shutil.copyfile(calib_from.path / CALIBRATION, path / CALIBRATION)

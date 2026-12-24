@@ -3,7 +3,6 @@
 // The arm angle psi is the angle about the shoulder-wrist line between the plane through that line and the
 // elbow and the vertical plane through it: 0 = elbow straight up, + = counter-clockwise looking from the
 // shoulder to the wrist. Shoulder, elbow and wrist are the origins of the DH frames of joints 2, 4 and 6.
-// (posture.py is the same in Python.)
 //
 // Why: the robot's tip pose comes from the joint angles through its kinematic model, and that model's errors
 // depend on the joint angles. The same tip pose reached with another elbow posture is reported somewhere

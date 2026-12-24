@@ -15,7 +15,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from board_pipeline import campaign, extract, grasp, holefit, insert, ros  # noqa: E402
+from board_pipeline import campaign, extract, grasp, holefit, insert  # noqa: E402
 from board_pipeline.config import Config, load_yaml  # noqa: E402
 
 PIPELINE = Path(__file__).resolve().parents[1]
@@ -424,12 +424,12 @@ def test_campaign_seed_clearances_restored_each_round(tmp_path, monkeypatch):
 def test_campaign_run_method_spiral_uses_plunge_for_park(setup):
     session, robot = setup(fail={"round_c1mm"}, shapes=("round",))
     campaign.cmd_run(session, SimpleNamespace(dry_run=False, max_inserts=None, method="spiral"), None)
-    by_hole = [(a.hole, a.method, a.path_policy, a.contact_mode) for a in robot.insert_args]
+    by_hole = [(a.hole, a.method, a.path_policy) for a in robot.insert_args]
     assert by_hole == [
-        ("round_c3mm", "spiral", None, None),
-        ("round_c1mm", "spiral", None, None),
-        ("round_c3mm", "plunge", "off", "b0"),   # park uses plunge + path_policy off
-        ("round_c0p2mm", "spiral", None, None),
+        ("round_c3mm", "spiral", None),
+        ("round_c1mm", "spiral", None),
+        ("round_c3mm", "plunge", "off"),   # park uses plunge + path_policy off
+        ("round_c0p2mm", "spiral", None),
     ]
 
 
@@ -437,10 +437,10 @@ def test_campaign_run_path_policy_uses_off_for_park(setup):
     session, robot = setup(fail={"round_c1mm"}, shapes=("round",))
     pol = "config/path_policy_rl2_s0_34.yaml"
     campaign.cmd_run(session, SimpleNamespace(dry_run=False, max_inserts=None, path_policy=pol), None)
-    by_hole = [(a.hole, a.method, a.path_policy, a.contact_mode) for a in robot.insert_args]
+    by_hole = [(a.hole, a.method, a.path_policy) for a in robot.insert_args]
     assert by_hole == [
-        ("round_c3mm", None, pol, None),
-        ("round_c1mm", None, pol, None),
-        ("round_c3mm", "plunge", "off", "b0"),   # park overrides path_policy to off
-        ("round_c0p2mm", None, pol, None),
+        ("round_c3mm", None, pol),
+        ("round_c1mm", None, pol),
+        ("round_c3mm", "plunge", "off"),   # park overrides path_policy to off
+        ("round_c0p2mm", None, pol),
     ]

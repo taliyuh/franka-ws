@@ -52,7 +52,7 @@ ROUND_STEP_DEG = 10.0      # the round peg may turn by any angle; candidates thi
 # arm angle at 0 (the L: one turn only), the elbow is turned, smallest first, in these steps up to the maximum.
 # Turning the elbow by psi moves joint 7 by about 1.3 psi at the same hand pose (2026-11-25 sweep over the L holes),
 # but the robot's kinematic error moves the reported tip about 0.1 mm per degree of arm angle
-# (pipeline/robot_session/POSTURE_FINDINGS.md): the smallest turn that works is taken.
+# (robot_session/README.md, Arm angle): the smallest turn that works is taken.
 ELBOW_STEP_DEG = 5.0
 ELBOW_MAX_DEG = 45.0
 ELBOW_TOLERANCE_RAD = 0.05  # a solution this close to the asked arm angle is at it (as _solve)
@@ -302,7 +302,7 @@ def choose_turn(cfg, hole: dict, name: str, board: np.ndarray,
             print(f"elbow fallback at {name}: with the elbow at 0 no turn of the {hole['shape']} peg keeps joint 7 "
                   f"{WRIST_MARGIN_RAD:.2f} rad inside its limits (the best leaves {wrist_margin(best0[1][6]):.2f} "
                   f"rad); arm angle {math.degrees(psi):+.0f} deg leaves {wrist_margin(q[6]):.2f} rad. The reported "
-                  f"tip there is off by about 0.1 mm per degree of arm angle (POSTURE_FINDINGS.md)")
+                  f"tip there is off by about 0.1 mm per degree of arm angle")
             return replace(tool, joints=q), found
     tool, q = best0
     print(f"warning: no turn of the {hole['shape']} peg keeps joint 7 "

@@ -19,7 +19,6 @@ from panda_calibration.board_manipulation import (
     posture_change,
 )
 from panda_calibration.kinematics import (
-    conservative_joint_tolerances,
     make_transform,
     matrix_to_quaternion,
     pose_error,
@@ -131,12 +130,6 @@ class BoardManipulationGeometryTest(unittest.TestCase):
 
         self.assertLess(np.linalg.norm(rotation.T @ rotation - np.eye(3)), 1e-12)
         self.assertAlmostEqual(float(np.linalg.norm(matrix_to_quaternion(rotation))), 1.0, places=12)
-
-    def test_joint_tolerance_is_conservative_for_jacobian_bound(self):
-        jacobian = np.vstack((np.eye(3, 3), np.eye(3, 3)))
-        tolerance = conservative_joint_tolerances(jacobian, 0.0001, 0.0002)
-        self.assertEqual(tolerance.shape, (3,))
-        self.assertAlmostEqual(float(tolerance[0]), 0.0001 / 3.0)
 
     def test_pen_tip_report_in_board_axes(self):
         # A board turned -92 deg and tilted 0.5 deg, and the round peg's off-axis tip.

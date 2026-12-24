@@ -312,8 +312,7 @@ def correct_xy(xy, corr: dict) -> np.ndarray:
 # The rigid correction assumes one error for the whole board. The robot's kinematic error after the joint-offset model
 # varies with the posture (that model alone moves the tip 2.5-3.5 mm, ~1 mm differently from hole to hole), so what
 # the rigid fit leaves may not be noise. local_correction models it: rigid fit, then the found holes' residuals as
-#   r_i = f(v_i) + e_i + n_i
-# f a smooth field over the board (Gaussian process, squared-exponential kernel of length length_m, amplitude
+# the sum f + e + n: f a smooth field over the board (Gaussian process, squared-exponential kernel of length length_m, amplitude
 # sigma_f, per axis), e_i a scatter of every insertion of its own (tau: a new peg in the fingers each hole, the
 # posture), n_i the hole's measurement (its sigma). sigma_f and tau are the maximum-likelihood split of what the rigid
 # fit leaves (4 holes at least; else default_sigma_f, tau 0); sigma_f within [floor, cap]. The correction at a new

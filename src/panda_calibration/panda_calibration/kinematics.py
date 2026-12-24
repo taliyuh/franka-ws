@@ -15,8 +15,6 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-PANDA_JOINT_NAMES = [f'panda_joint{i}' for i in range(1, 8)]
-
 # Franka's "ready" pose, also the URDF's initial_value for each arm joint.
 PANDA_READY = np.array([0.0, -math.pi / 4, 0.0, -3 * math.pi / 4, 0.0, math.pi / 2, math.pi / 4])
 
@@ -35,14 +33,6 @@ def rpy_to_matrix(roll: float, pitch: float, yaw: float) -> np.ndarray:
         [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
         [-sp, cp * sr, cp * cr],
     ])
-
-
-def matrix_to_rpy(rot: np.ndarray) -> tuple[float, float, float]:
-    """Inverse of :func:`rpy_to_matrix` (returns roll, pitch, yaw)."""
-    pitch = math.atan2(-rot[2, 0], math.hypot(rot[0, 0], rot[1, 0]))
-    if abs(math.cos(pitch)) < 1e-9:  # gimbal lock
-        return math.atan2(-rot[1, 2], rot[1, 1]), pitch, 0.0
-    return math.atan2(rot[2, 1], rot[2, 2]), pitch, math.atan2(rot[1, 0], rot[0, 0])
 
 
 def make_transform(rot: np.ndarray, pos) -> np.ndarray:
@@ -73,42 +63,8 @@ def pose_error(target: np.ndarray, actual: np.ndarray) -> tuple[float, float]:
     return translation_error, rotation_error
 
 
-def conservative_joint_tolerances(jacobian: np.ndarray, position_tolerance: float,
-                                  rotation_tolerance: float) -> np.ndarray:
-    """Return equal joint bounds that conservatively bound Cartesian error.
-
-    If every joint error is within the returned bound, the triangle inequality
-    applied to the linear and angular Jacobian rows bounds the corresponding
-    first-order Cartesian errors. The bound is deliberately conservative and is
-    intended for a motion action's final joint goal tolerance; it is not a
-    substitute for measuring the achieved TCP pose.
-    """
-    jacobian = np.asarray(jacobian, dtype=float)
-    if jacobian.ndim != 2 or jacobian.shape[0] != 6 or jacobian.shape[1] == 0:
-        raise ValueError('jacobian must have shape (6, number_of_joints)')
-    if not (np.isfinite(jacobian).all() and position_tolerance > 0.0
-            and rotation_tolerance > 0.0):
-        raise ValueError('jacobian and Cartesian tolerances must be finite and positive')
-
-    linear_sensitivity = float(np.linalg.norm(jacobian[:3], axis=0).sum())
-    angular_sensitivity = float(np.linalg.norm(jacobian[3:], axis=0).sum())
-    if linear_sensitivity <= 0.0 or angular_sensitivity <= 0.0:
-        raise ValueError('jacobian must contain linear and angular sensitivity')
-    bounds = [position_tolerance / linear_sensitivity]
-    bounds.append(rotation_tolerance / angular_sensitivity)
-    return np.full(jacobian.shape[1], min(bounds))
-
-
 def transform_from_xyz_rpy(xyz, rpy) -> np.ndarray:
     return make_transform(rpy_to_matrix(*rpy), xyz)
-
-
-def invert(transform: np.ndarray) -> np.ndarray:
-    rot = transform[:3, :3]
-    out = np.eye(4)
-    out[:3, :3] = rot.T
-    out[:3, 3] = -rot.T @ transform[:3, 3]
-    return out
 
 
 def axis_angle(rot: np.ndarray) -> np.ndarray:
@@ -186,7 +142,6 @@ class ChainJoint:
     axis: np.ndarray
     lower: float = 0.0
     upper: float = 0.0
-    velocity: float = 0.0
 
     @property
     def actuated(self) -> bool:
@@ -226,7 +181,6 @@ class Chain:
                 axis=np.asarray(axis, dtype=float),
                 lower=float(limit.get('lower', 0.0)) if limit is not None else 0.0,
                 upper=float(limit.get('upper', 0.0)) if limit is not None else 0.0,
-                velocity=float(limit.get('velocity', 0.0)) if limit is not None else 0.0,
             )
             by_child[joint.child] = joint
 
@@ -266,9 +220,6 @@ class Chain:
                 np.array([j.upper for j in actuated]))
 
     @property
-    def max_velocities(self) -> np.ndarray:
-        return np.array([j.velocity for j in self.joints if j.actuated])
-
     def link_frames(self, q) -> dict:
         """base -> link transform for every link along the chain."""
         q = np.asarray(q, dtype=float)
@@ -325,10 +276,6 @@ class Chain:
                 jac[:3, i] = np.cross(axis_world, tip_pos - origin_world)
                 jac[3:, i] = axis_world
         return current, jac
-
-    def jacobian(self, q) -> np.ndarray:
-        """Geometric Jacobian (6 x n) of the tip, expressed in the base frame."""
-        return self.fk_and_jacobian(q)[1]
 
     # -- inverse kinematics ------------------------------------------------ #
 
@@ -437,33 +384,3 @@ class Chain:
 # --------------------------------------------------------------------------- #
 # Cheap feasibility checks (no collision model available in this workspace)
 # --------------------------------------------------------------------------- #
-
-def check_configuration(chain: Chain, q, *, limit_margin: float = 0.1,
-                        min_link_height: float = 0.05,
-                        base_radius: float = 0.20,
-                        base_height: float = 0.35) -> list:
-    """Return a list of human-readable reasons why *q* is unusable (empty == ok).
-
-    There is no collision geometry available here (no MoveIt/SRDF on the Gazebo
-    side), so this is a deliberately conservative geometric screen: joint limits
-    with margin, nothing dipping into the floor, and the wrist staying out of the
-    cylinder occupied by the robot's own base.
-    """
-    reasons = []
-    q = np.asarray(q, dtype=float)
-    lower, upper = chain.limits
-    if np.any(q < lower + limit_margin) or np.any(q > upper - limit_margin):
-        bad = np.where((q < lower + limit_margin) | (q > upper - limit_margin))[0]
-        reasons.append('joint limit margin: ' + ','.join(chain.joint_names[i] for i in bad))
-
-    frames = chain.link_frames(q)
-    for link, transform in frames.items():
-        if link in (chain.base_link, 'panda_link0'):
-            continue
-        if transform[2, 3] < min_link_height:
-            reasons.append(f'{link} below z={min_link_height:.2f} m')
-
-    tip = frames[chain.tip_link][:3, 3]
-    if math.hypot(tip[0], tip[1]) < base_radius and tip[2] < base_height:
-        reasons.append('tip inside base cylinder')
-    return reasons

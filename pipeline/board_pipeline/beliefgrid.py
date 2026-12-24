@@ -1,4 +1,4 @@
-"""The hole's position as a probability grid, updated from every attempt (`pipeline insert --search grid`, 2026-11-21).
+"""The hole's position as a probability grid, updated from every attempt (`pipeline insert`, 2026-11-21).
 
 Until 2026-11-21 each attempt searched the whole error disc again from line 0, and the only memory was the last hold
 or dip (a point and a radius). Here every line the robot slid is evidence:
@@ -87,9 +87,6 @@ class HoleGrid:
     def spread(self) -> float:
         p = self.probability()
         return float(math.sqrt(p @ np.sum((self.cells - self.mean()) ** 2, axis=1)))
-
-    def mass_within(self, xy, radius: float) -> float:
-        return float(self.probability()[np.linalg.norm(self.cells - np.asarray(xy)[:2], axis=1) <= radius].sum())
 
     def _multiply(self, mask: np.ndarray, factor_in: float, factor_out: float = 1.0) -> None:
         self.log_p += np.where(mask, math.log(max(factor_in, 1e-12)), math.log(max(factor_out, 1e-12)))

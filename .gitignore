@@ -6,13 +6,12 @@ log/
 # ------------------------------------------------------------------- data
 # Pipeline sessions: 4K captures, fits, calibrations. Measurements, not code.
 sessions/
-repeatability/
 # Hand-held camera calibrations (pipeline/tools/calibrate_azure_intrinsics.py): 4K images.
 camera_calibration/
 
 # ------------------------------------------------------- upstream packages
-# Panda / Noetic: franka_ros, panda_moveit_config, the Azure Kinect and Orbbec
-# ROS 1 drivers and libfranka 0.9.2 are built into the image (docker/Dockerfile);
+# Panda / Noetic: franka_ros, panda_moveit_config, the Azure Kinect ROS 1
+# driver and libfranka 0.9.2 are built into the image (docker/Dockerfile);
 # the 4K camera settings are launch files in src/panda_calibration/launch.
 # The FR3 / ROS 2 setup kept separate git checkouts here; they stay ignored so
 # a workspace that still has them does not show them as untracked (colcon

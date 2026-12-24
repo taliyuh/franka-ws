@@ -16,78 +16,6 @@ robot:
   move_group: panda_manipulator
   ik_service: /compute_ik
 
-tag:
-  family: 4x4_50
-  id: 0
-  # Side length of the BLACK SQUARE only, in metres. Not the white border.
-  size: 0.106
-  # Pose of the tag frame relative to panda_hand_tcp.
-  #
-  # Derived from "in the default (ready) configuration the gripper points along
-  # world -Z and the tag faces world +X": at `ready`, panda_hand_tcp has
-  # tcp-X -> world +X and tcp-Z -> world -Z, so the tag's outward normal (+Z of
-  # the tag frame) is panda_hand_tcp +X.  rpy (-pi/2, 0, -pi/2) gives
-  # tag-X -> tcp -Y, tag-Y -> tcp -Z, tag-Z -> tcp +X.
-  #
-  # Measure this on the real plate and update; the calibration itself does not
-  # depend on it being exact, but pose generation and visibility do.
-  #
-  # The X standoff matters: with the plate flush against the hand (0.05) Gazebo
-  # showed the gripper clipping the black square at oblique angles even from
-  # 23 deg off-normal.  0.12 clears the fingers.  MEASURE THIS ON THE REAL PLATE.
-  mount_xyz: [0.12, 0.0, -0.05]
-  mount_rpy: [-1.5707963, 0.0, -1.5707963]
-
-# The robot occludes its own tag.  Each link is approximated as a capsule
-# between consecutive link origins, and a pose is rejected if the line of sight
-# from a camera to any tag corner passes through one.  Gazebo showed both
-# failure modes this catches: the gripper clipping the black square, and the
-# forearm lying straight across it -- in both cases from views the pure
-# projection maths called "comfortably in frame, 20 deg off-normal".
-# Set `occluders:` to null to disable the check entirely.
-occluders:
-  radius: 0.065
-  link_radius:
-    panda_link0: 0.09
-    panda_link1: 0.07
-    panda_link2: 0.07
-    panda_link3: 0.07
-    panda_link4: 0.07
-    panda_link7: 0.05
-    panda_hand: 0.07
-
-visibility:
-  border_px: 30.0           # keep corners this far inside the image
-  min_apparent_px: 35.0     # mean edge length of the black square, in pixels
-  max_incidence_deg: 65.0   # angle between tag normal and the line to the camera
-  min_range: 0.40
-  max_range: 1.60
-
-pose_generation:
-  count: 15
-  seed: 20260829
-  # Sampling box for the tag centre, chosen for the configured camera frusta
-  # while staying comfortably inside the Panda workspace. This same hardware
-  # config works with either one camera or the dual-camera YAML.
-  centre: [0.40, 0.35, 0.45]
-  extents: [0.16, 0.22, 0.16]
-  # The tag normal is aimed at a weighted blend of the configured camera
-  # centres. With one camera all weights produce that camera's centre.
-  aim_weights: [0.0, 0.25, 0.5, 0.75, 1.0]
-  max_tilt_deg: 25.0        # random tilt away from the aim direction
-  roll_step_deg: 30.0       # in-plane roll sweep; this is what conditions AX=XB
-  max_candidates: 4000       # sampling attempts before giving up
-  pool_size: 200             # feasible candidates to collect before selecting
-  min_poses_per_camera: 8
-  # Reject a candidate whose base->tcp rotation is closer than this to an
-  # already-selected pose. Rotation diversity is the dominant accuracy driver.
-  min_rotation_separation_deg: 12.0
-  feasibility:
-    limit_margin: 0.1
-    min_link_height: 0.05
-    base_radius: 0.20
-    base_height: 0.35
-
 motion:
   # One single-point FollowJointTrajectory goal per move to franka_control's
   # position_joint_trajectory_controller (libfranka joint position interface,
@@ -107,8 +35,8 @@ motion:
   # frame_id, so the frame is stated here.
   # If the tools stop with "O_T_EE ... differs ... by 42.34 mm", NE_T_EE was set
   # to the peg tip: reset it (pipeline/DETAILS.md, Robot checks) rather than
-  # disabling these two lines; repeatability, pivot_calibration and the reflex
-  # detection need them.
+  # disabling these two lines; pivot_calibration and the reflex detection need
+  # them.
   measured_tcp_pose_topic: /franka_state_controller/franka_states
   measured_tcp_pose_frame: panda_link0
   # Robot mode and motion errors from the same FrankaState, independent of
@@ -150,4 +78,3 @@ capture:
   # timestamp-valid image with a measured-joint bracket.
   require_all_cameras: true
   frame_timeout: 10.0       # s to wait for each frame
-  detect: true              # run cv2.aruco as a visibility QA check

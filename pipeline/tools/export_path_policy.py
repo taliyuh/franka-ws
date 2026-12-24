@@ -85,15 +85,13 @@ def lead_line(scene, shape: str, phi_deg: float, error_m: float, cfg: TiltSearch
     width = g.band[1] - g.band[0]
     spacing_sim = min(cfg.line_spacing, cfg.band_fraction * width)
     spacing = min(cfg.line_spacing, cfg.band_fraction * (eff[1] - eff[0])) if eff else spacing_sim
-    pitch = min(cfg.line_spacing, cfg.band_fraction * min(width, g.along[1] - g.along[0]))
     run_up = error_m + g.near + cfg.line_margin
     slide = run_up + error_m + g.far + cfg.line_margin - TILT_SLIDE_PRELOAD
     eff_text = f"[{eff[0]:.5f}, {eff[1]:.5f}]" if eff else "null"
     return (head + f", band_m: [{g.band[0]:.5f}, {g.band[1]:.5f}], along_m: [{g.along[0]:.5f}, {g.along[1]:.5f}], "
             f"eff_band_m: {eff_text}, lead_run_up_m: {run_up:.5f}, slide_length_m: {slide:.5f}, "
             f"line_spacing_m: {spacing:.5f}, line_spacing_sim_m: {spacing_sim:.5f}, "
-            f"lines: {1 + 2 * math.ceil(error_m / spacing)}, spiral_pitch_m: {pitch:.5f}, "
-            f"spiral_radius_m: {error_m + max(g.near, g.far) + cfg.line_margin:.5f}, "
+            f"lines: {1 + 2 * math.ceil(error_m / spacing)}, "
             f"dip_region_m: {outline_text(region) if region is not None else 'null'}}}")
 
 

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from board_pipeline import insert  # noqa: E402
 from board_pipeline.config import Config, PipelineError  # noqa: E402
-from tests.test_contact_mode import _setup_session  # noqa: E402
+from tests.test_no_release import _setup_session  # noqa: E402
 
 PIPELINE = Path(__file__).resolve().parents[1]
 POLICY_REL = "config/path_policy_rl2_s0_34.yaml"
@@ -60,7 +60,10 @@ def _run(tmp_path, monkeypatch, hole, path_policy, slide_dir=None):
 
     def fake_peg_search(c, s, out, argv):
         argv = list(map(str, argv))
-        if argv[1] == "tilt-slide":
+        if argv[1] == "peck":
+            (out / "peck.json").write_text(json.dumps({"ok": True, "stage": "done", "inserted": False,
+                                                       "board_measured": 0.006}))
+        elif argv[1] == "tilt-slide":
             slides.append(float(argv[argv.index("--slide-dir-deg") + 1]))
             res_name = Path(argv[argv.index("--result") + 1]).name
             (out / res_name).write_text(json.dumps({"ok": True, "stage": "done", "inserted": True,
@@ -77,9 +80,9 @@ def _run(tmp_path, monkeypatch, hole, path_policy, slide_dir=None):
     monkeypatch.setattr(insert.ros, "rosrun", lambda *a, **k: None)
     args = SimpleNamespace(
         hole=hole, attempts=None, height=None, tip_from=None, turn=0.0, no_joint_correction=True,
-        slide_dir=slide_dir, pattern=None, method="tilt", here=True, dry_run=False, no_board_correction=True,
-        no_centre=True, search=None, touches="1", corner_in=None, contact_mode=None, contact_policy=None,
-        abort_torque=None, no_release=True, path_policy=path_policy)
+        slide_dir=slide_dir, method="plunge", here=True, dry_run=False, no_board_correction=True,
+        no_centre=True, touches="1", corner_in=None,
+        no_release=True, path_policy=path_policy)
     insert.run(session, args, probe_target, restart_launch=False)
     plans = list((session.path).rglob("plan.yaml"))
     return slides, (yaml.safe_load(plans[0].read_text()) if plans else None)
@@ -170,9 +173,9 @@ def test_zero_touch_and_no_plunge_skip_drop(tmp_path, monkeypatch):
         monkeypatch.setattr(insert.ros, "rosrun", lambda *a, **k: None)
         args = SimpleNamespace(
             hole=hole, attempts=None, height=None, tip_from=None, turn=0.0, no_joint_correction=True,
-            slide_dir=None, pattern=None, method=None, here=True, dry_run=False, no_board_correction=True,
-            no_centre=True, search=None, touches=None, corner_in=None, contact_mode=None, contact_policy=None,
-            abort_torque=None, no_release=True, path_policy=None)
+            slide_dir=None, method=None, here=True, dry_run=False, no_board_correction=True,
+            no_centre=True, touches=None, corner_in=None,
+            no_release=True, path_policy=None)
         insert.run(session, args, probe_target, restart_launch=False)
         return called
 

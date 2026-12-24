@@ -3,30 +3,23 @@ is decided from what the robot measures.
 
 0. correct   the hole as vision sees it moved by the board correction fitted to the holes found so far
              (holefit: <session>/insert/found_holes.yaml, the current board pose's; --no-board-correction).
-1. probe     the probe's approach (ROS, probe_board --stay --yes) to insert.start_height_mm above that hole; the
-             arm holds there.
+1. approach  the tip to insert.start_height_mm above that hole: peg_search move (libfranka), or with insert.travel
+             ros the probe's approach (probe_board --stay --yes).
 2. hand over robot.launch is stopped (insert.robot_launch): the robot takes one FCI client, and peg_search
              connecting killed franka_control (2026-11-21).
-3. attempts  up to insert.attempts runs of pipeline/robot_session's `peg_search tilt-slide --yes` (libfranka,
-             its own container):
-               --plunge       attempt 1: straight down over the hole first, compliant, until it feels contact:
-                              15 mm below the vision board is inserted; 3 mm or more below it the peg is in the
-                              hole mouth (the hold presses it in); higher is the board (back up, then the search);
-               --hole-xy      the hole as vision sees it (the search's disc);
-               --located-xy   the best belief so far: an earlier hold (the tip on the hole axis), else a dip;
-               --board-plane  the plane the first attempt probed (the same posture rule: arm angle 0);
-               --lift-at-end  a run that does not insert lifts back to its start height for the next one.
-               --board-z      vision's board top: a descent's contact counts only within 2.5 mm above it (or the
-                              probed plane), with the tip stopped (2026-11-21: friction lag "found" the board in the air).
-             A run that fails (one of peg_search's guards) is followed by `peg_search lift` straight up or down back
-             to the start height (short descents: the free-air friction lag grows with them), then the next attempt.
-             A failed posture move does not use up an attempt (the later runs skip it); a run that cannot connect, or
-             a lift that fails, ends the attempts.
+3. plunge    `peg_search peck` (libfranka, robot_session's container): straight down over the hole under position
+             control; not in: the board touched beside the hole, or the board height model's plane (boardheight).
+             Tight holes: the board touches only, no plunge.
+   search    up to insert.attempts runs of `peg_search tilt-slide --yes` from that plane, back upright at the start
+             height before each later one. Their lines are planned on the hole's probability grid (beliefgrid:
+             --hole-xy its mean, --line-offsets in order), updated from each run's result and 1 kHz log; the
+             error disc is insert.error_m (2 mm).
+             --board-z      the board top: a descent's contact counts only within 2.5 mm above it, with the tip
+                            stopped (2026-11-21: friction lag "found" the board in the air).
+             --lift-at-end  a run that does not insert lifts back to its start height for the next one.
+             A run that cannot connect, or a reset that fails, ends the attempts.
    --method spiral (insert.spiral): no plunge; the board touch (or the height model's plane), then ONE run of
              `peg_search spiral` (the classic upright spiral search, the simulation's baseline) instead of the attempts.
-   With --search grid (insert.search, the default with lines) every attempt's lines are planned on the hole's
-             probability grid (beliefgrid: --hole-xy its mean, --line-offsets in order), updated from each
-             attempt's result and 1 kHz log; the error disc is insert.error_m (2 mm).
 3b. centre   inserted, before the release: `peg_search centre` touches the hole walls; the hole centre fitted to
              the contacts (else the seated tip) is recorded for the board correction (--no-centre).
 4. finish    inserted: the hand opens (robot_session gripper) and `peg_search lift` raises it insert.lift_m;
@@ -34,7 +27,7 @@ is decided from what the robot measures.
              <workspace>/log/robot_launch/), and insert waits for the trajectory controller and set_load (NE_T_EE, load).
 
 Everything goes to sessions/<name>/insert/<date>_<time>/: plan.yaml, attempt_<k>.csv (peg_search's 1 kHz log),
-attempt_<k>.json (its result and belief), lift_*.csv, summary.yaml.
+attempt_<k>.json (its result), grid_<k>.npz, lift_*.csv, summary.yaml.
 """
 
 from __future__ import annotations
@@ -49,7 +42,6 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-import sys
 import time
 from pathlib import Path
 
@@ -65,6 +57,7 @@ ROBOT_CONTAINER = "peg_search_robot"
 ROBOT_IMAGE = "peg-search-libfranka-0.9.2"
 TCP_FROM_FLANGE_M = 0.1034      # panda_hand_tcp along the flange z (Franka Hand)
 _ASSUME_LAUNCH_STOPPED = False
+METHODS = ("plunge", "spiral")
 
 
 def settings(session_cfg: Config) -> dict:
@@ -108,15 +101,6 @@ def ordered_leads(entry: dict, hole_yaw_base: float, preferred_deg: float, s: di
         raise PipelineError("no lead of this hole dips in the simulation (tilt_leads.yaml)")
     ranked.sort(key=lambda item: item[0])
     return [(lead, slide) for _, lead, slide in ranked]
-
-
-def choose_lead(entry: dict, hole_yaw_base: float, preferred_deg: float, s: dict | None = None,
-                error_m: float | None = None) -> tuple[dict, float]:
-    """Among the leads that dip: the fewest lines for the error disc (line_plan; with s and error_m), then the
-    simulation's group order (group 0: its best lead and its symmetric copies), then the slide nearest the preferred
-    base direction (2026-11-21: that direction alone decided among group 0 before). Returns (lead, slide direction in
-    base, rad)."""
-    return ordered_leads(entry, hole_yaw_base, preferred_deg, s, error_m)[0]
 
 
 def lead_kind(lead: dict) -> str:
@@ -241,61 +225,6 @@ def random_round_slide(seed_q, tip_tcp, hole_xyz, lead: dict, preferred_rad: flo
         rejected.append(f"{math.degrees(slide):+.0f} deg {why}")
     return preferred_rad, (f"round slide: preferred {math.degrees(preferred_rad):+.1f} deg; none of {tries} random "
                            f"directions kept the joints in their limits (last: {rejected[-1]})")
-
-
-# ---------------------------------------------------------------- belief
-def dip_hole(dip_lead, slide_dir, lead: dict, prior_xy, prior_radius: float) -> tuple[np.ndarray, float]:
-    """The hole centre from a dip (2026-11-21) and the half width of its uncertainty across the slide.
-
-    The dip region (tilt_leads.yaml) holds the lead positions, from the hole centre, at which the lead dips: a lead
-    sliding along d enters it, and dips, along_m[0] along d from the centre (the near rim plus the footprint), at an
-    offset across d (a = z x d) somewhere within band_m. So the centre is along_m[0] behind the dip lead along d and,
-    across, within [lead.a - band hi, lead.a - band lo], intersected with the prior disc's (prior_xy, prior_radius).
-    Until 2026-11-21 the centre was the dip lead + peg_radius along d: a corner lead's peg_radius is the peg's
-    circumradius, not the hole's near extent (robot, triangle_c1mm 141115: 5.2 mm from the hole, the dip radius 3.5),
-    and lead_across was left out (the L-shape: 8.3 mm)."""
-    _require_region(lead)
-    d = np.asarray(slide_dir, float)[:2]
-    d /= np.linalg.norm(d)
-    a = np.array([-d[1], d[0]])
-    L = np.asarray(dip_lead, float)[:2]
-    P = np.asarray(prior_xy, float)[:2]
-    along = float(L @ d) - float(lead["along_m"][0])
-    band = lead["band_m"]
-    lo, hi = float(L @ a) - float(band[1]), float(L @ a) - float(band[0])
-    plo, phi = float(P @ a) - prior_radius, float(P @ a) + prior_radius
-    if max(lo, plo) <= min(hi, phi):
-        lo, hi = max(lo, plo), min(hi, phi)
-    across = 0.5 * (lo + hi)
-    return along * d + across * a, 0.5 * (hi - lo)
-
-
-def next_belief(result: dict, lead: dict, s: dict, previous: dict | None, prior_xy=None,
-                prior_radius: float | None = None, max_radius: float | None = None) -> dict | None:
-    """The located search's centre and radius for the next attempt, from this attempt's result. prior_xy /
-    prior_radius: the disc this attempt searched (the dip's across estimate is limited to it); default the previous
-    belief's, else the result's expected hole and the dip radius. max_radius: the search's hole error (peg_search
-    takes no located radius above it)."""
-    cap = (lambda r: min(float(r), float(max_radius))) if max_radius is not None else float
-    if result.get("hold_xy"):
-        if "jammed" in (result.get("outcomes") or []) and not result.get("inserted"):
-            # A hold that jammed is the peg wedged in the hole mouth, not on its axis (robot 2026-11-21, triangle_c1mm
-            # 134814: 2.02 mm from the hole, just outside the 2 mm located radius).
-            return {"xy": [float(v) for v in result["hold_xy"]], "radius_m": cap(s.get("jam_radius_m", 0.003)),
-                    "source": "hold that jammed (the peg wedged in the hole mouth)"}
-        return {"xy": [float(v) for v in result["hold_xy"]], "radius_m": cap(s["located_radius_m"]),
-                "source": "hold (the peg upright in the hole mouth)"}
-    if previous is not None and previous["source"].startswith("hold"):
-        return previous  # a hold (the tip on the hole axis, or near it) beats any later dip
-    if result.get("dip_lead") and result.get("slide_dir"):
-        if prior_xy is None:
-            prior_xy = previous["xy"] if previous else result.get("expected_hole") or result["dip_lead"][:2]
-        if prior_radius is None:
-            prior_radius = previous["radius_m"] if previous else float(s["dip_radius_m"])
-        xy, half = dip_hole(result["dip_lead"], result["slide_dir"], lead, prior_xy, prior_radius)
-        radius = cap(max(float(s["dip_radius_m"]), half))
-        return {"xy": [float(v) for v in xy], "radius_m": radius, "source": "dip (the lead over the hole near its rim)"}
-    return previous
 
 
 # ---------------------------------------------------------------- docker / ROS
@@ -786,14 +715,13 @@ def search_error(s: dict, entry: dict) -> float:
 
 
 def sized_lead(lead: dict, table_error_m: float, error_m: float, lag_margin_m: float = 0.0) -> dict:
-    """The lead's search sized for error_m instead of the table's disc: run-up (error + near rim + 3 mm), spiral
-    radius (error + hole + 3 mm) less the difference, slide length (run-up + error + far rim + 3 mm + lag_margin_m)
+    """The lead's search sized for error_m instead of the table's disc: run-up (error + near rim + 3 mm)
+    less the difference, slide length (run-up + error + far rim + 3 mm + lag_margin_m)
     less twice shrink."""
     shrink = table_error_m - error_m
     out = dict(lead, table_error_m=table_error_m, error_m=error_m)
     out["lead_run_up_m"] = float(lead["lead_run_up_m"]) - shrink
     out["slide_length_m"] = float(lead["slide_length_m"]) - 2.0 * shrink + float(lag_margin_m)
-    out["spiral_radius_m"] = float(lead["spiral_radius_m"]) - shrink
     if out["lead_run_up_m"] <= error_m or out["slide_length_m"] <= 2.0 * error_m:
         raise PipelineError(f"lead {lead['lead']}: the search does not fit a {error_m * 1e3:g} mm error disc")
     return out
@@ -811,66 +739,6 @@ def board_ref_travel(lead: dict, s: dict, error_m: float) -> float:
 
 
 CORNER_IN_MODES = ("auto", "on", "off")
-CONTACT_MODES = ("b0", "b3d", "b1_2stage", "rl")
-
-
-def resolve_contact(cfg: Config, s: dict, args, shape: str, clearance_mm: float, hole_name: str) -> dict | None:
-    """Resolve D3 contact-episode settings (b3d | b1_2stage | rl), or None for original B0 tilt-slide."""
-    raw_mode = getattr(args, "contact_mode", None)
-    if raw_mode is None:
-        raw_mode = s.get("contact_mode")
-    if raw_mode in (None, "", "b0", "off", "none"):
-        return None
-    mode = str(raw_mode)
-    if mode not in ("b3d", "b1_2stage", "rl"):
-        raise PipelineError(f"contact_mode {raw_mode!r}: one of {', '.join(CONTACT_MODES)}")
-    max_clr = float(s.get("contact_max_clearance_mm", 1.0))
-    if clearance_mm > max_clr + 1e-6:
-        print(f"contact mode {mode}: skipped at {clearance_mm:g} mm (> {max_clr:g} mm)")
-        return None
-    policy_rel = getattr(args, "contact_policy", None) or s.get("contact_policy") or "policies/ft2_hd_520.txt"
-    policy_path = Path(policy_rel)
-    host_policy = policy_path if policy_path.is_absolute() else (robot_session_dir(cfg, s) / policy_path)
-    if not host_policy.exists():
-        raise PipelineError(f"contact policy not found: {host_policy}")
-    hold_clamp = "1" if s.get("contact_hold_clamp", True) else "0"
-    funnel_hold_across = "1" if s.get("contact_funnel_hold_across", True) else "0"
-    on_timeout = str(s.get("contact_on_timeout") or "retract")
-    flags = [
-        "--contact-mode", mode,
-        "--contact-policy", str(policy_rel),
-        "--contact-shape", shape,
-        "--clearance-mm", f"{clearance_mm:g}",
-        "--hold-clamp", hold_clamp,
-        "--funnel-hold-across", funnel_hold_across,
-        "--rl-on-timeout", on_timeout,
-        "--hole", hole_name,
-    ]
-    for cfg_key, flag, default in (
-        ("contact_funnel_max_push_n", "--funnel-max-push", 12.0),
-        ("contact_funnel_force_n", "--funnel-force", 0.0),
-        ("contact_funnel_speed_mps", "--funnel-speed", None),
-        ("contact_funnel_stall_fraction", "--funnel-stall-fraction", 0.2),
-        ("contact_funnel_stall_s", "--funnel-stall-s", 0.25),
-        ("contact_cmd_smooth_ms", "--cmd-smooth-ms", 15.0),
-        ("contact_wrench_window_ms", "--wrench-window-ms", 50),
-        ("contact_damping_ratio", "--damping-ratio", 0.7),
-    ):
-        val = s[cfg_key] if cfg_key in s else default
-        if val is not None:
-            flags += [flag, f"{float(val):g}"]
-    abort_torque = getattr(args, "abort_torque", None)
-    if abort_torque is None:
-        abort_torque = s.get("contact_abort_torque_nm")
-    if abort_torque is not None:
-        flags += ["--abort-torque", f"{float(abort_torque):g}"]
-    abort_force = s.get("contact_abort_force_n")
-    if abort_force is not None:
-        flags += ["--abort-force", f"{float(abort_force):g}"]
-    flags += [str(v) for v in (s.get("contact_options") or [])]
-    return {"mode": mode, "policy": str(policy_rel), "args": flags}
-
-
 def corner_in_plan(lead: dict, s: dict, clearance_mm: float, found_holes: int, shape: str | None = None,
                    mode: str | None = None) -> tuple[float | None, str | None]:
     """(distance inside the near rim to start a corner-in search or None: the normal tilt slide from on the board,
@@ -981,13 +849,12 @@ def corner_in_lead(lead: dict, s: dict, start_in_hole_m: float | None = None) ->
     return dict(lead, lead_run_up_m=run_up, slide_length_m=run_up + float(lead["far_m"]) + 0.001 + lag_margin)
 
 
-def search_args(lead: dict, slide_rad: float, s: dict, pattern: str, error_m: float,
+def search_args(lead: dict, slide_rad: float, s: dict, error_m: float,
                 start_in_hole_m: float | None = None) -> list:
     inside = start_in_hole_m if start_in_hole_m is not None else s.get("start_in_hole_m")
     lead = corner_in_lead(lead, s, start_in_hole_m=inside)
     plan = line_plan(lead, s, error_m)
-    spacing, lines = plan["spacing_m"], plan["lines"]
-    args = ["--line-centre", f"{plan['centre_m']:.5f}", "--pattern", pattern, "--slide-dir-deg", f"{math.degrees(slide_rad):.3f}",
+    args = ["--line-centre", f"{plan['centre_m']:.5f}", "--slide-dir-deg", f"{math.degrees(slide_rad):.3f}",
             "--peg-radius", f"{lead['peg_radius_m']:.5f}", "--lead-across", f"{lead['lead_across_m']:.5f}",
             "--lead-run-up", f"{lead['lead_run_up_m']:.5f}", "--slide-length", f"{lead['slide_length_m']:.5f}",
             "--hole-error", f"{error_m:.4f}", "--located-radius", f"{min(float(s['located_radius_m']), error_m):.4f}"]
@@ -999,12 +866,7 @@ def search_args(lead: dict, slide_rad: float, s: dict, pattern: str, error_m: fl
         # the slide's start stiction is not a stall (2026-12-21: round_c1mm's slide ended after 0.1 mm); null / 0: off
         if float(s.get("start_grace_m") or 0.0) > 0.0:
             args += ["--start-grace", f"{float(s['start_grace_m']):.4f}"]
-    if pattern == "lines":
-        args += ["--lines", lines, "--line-spacing", f"{spacing:.5f}"]
-    else:
-        args += ["--lines", 3, "--spiral-pitch", f"{lead['spiral_pitch_m']:.5f}",
-                 "--spiral-radius", f"{lead['spiral_radius_m']:.5f}"]
-    return args
+    return [*args, "--lines", plan["lines"], "--line-spacing", f"{plan['spacing_m']:.5f}"]
 
 
 def touch_points(holes: dict, name: str, tool, board: np.ndarray, surface_z: float,
@@ -1016,18 +878,6 @@ def touch_points(holes: dict, name: str, tool, board: np.ndarray, surface_z: flo
     sy = -1.0 if hy > 0.0 else 1.0
     deltas = ((sx * offset_m, 0.0), (0.0, sy * offset_m), (sx * offset_m, sy * offset_m))
     return [board @ np.array([tool.point[0] + dx, tool.point[1] + dy, surface_z, 1.0]) for dx, dy in deltas]
-
-
-def tilted_plane(plane: dict, hole_xy, bias_deg: float, dir_deg: float) -> dict:
-    """A board plane tilted by bias_deg (its slope + tan(bias) (cos dir, sin dir), base xy), rotated about the hole
-    (its height at the hole unchanged): the injected plane-calibration error of the kill test (2026-12-13), the
-    definition of rl_manip_rl's run_protocol.py / trial_log_schema §2 and the simulation's probe bias."""
-    px, py, pz = (float(v) for v in plane["point"][:3])
-    sx, sy = (float(v) for v in plane["slope"][:2])
-    hx, hy = float(hole_xy[0]), float(hole_xy[1])
-    z_hole = pz + sx * (hx - px) + sy * (hy - py)
-    t, beta = math.tan(math.radians(float(bias_deg))), math.radians(float(dir_deg))
-    return {"point": [hx, hy, z_hole], "slope": [sx + t * math.cos(beta), sy + t * math.sin(beta)]}
 
 
 def spiral_plan(s: dict, clearance_mm: float, error_m: float) -> dict:
@@ -1105,19 +955,17 @@ def _plunge_then_tilt(cfg: Config, s: dict, out: Path, drop_argv: list, common: 
                       height_mm: float, hole_base, touch_base, lead: dict, error_m: float, grid=None, tool=None,
                       dq: list[float] | None = None, heights: dict | None = None, plunge: bool = True,
                       lead_candidates: list[tuple[dict, float]] | None = None, start_in_hole_m: float | None = None,
-                      common_prefix: list | None = None, pattern: str | None = None, free_hole=None,
-                      contact_mode: bool = False, dry_run: bool = False, touch: bool = True,
+                      common_prefix: list | None = None, free_hole=None,
+                      touch: bool = True,
                       spiral_common: list | None = None, spiral_approach_m: float | None = None) -> bool:
     """spiral_common (insert.method spiral): no tilt search attempts, one spiral run on the plane (_spiral_run).
     insert.method plunge: one position-controlled plunge, the board touched (3-point local plane; with the board
     height model one touch and its slope, or none and its height), then the tilt search attempts. grid
-    (beliefgrid.HoleGrid, --search grid): the attempts' lines planned on it. heights (boardheight, from run): "slope"
+    (beliefgrid.HoleGrid): the attempts' lines planned on it (None: spiral). heights (boardheight, from run): "slope"
     the robot's board slope in base, "z_hole" its predicted height at the hole (None: no model), "record" a callable
     that keeps the touches. plunge False: drop_argv only touches the board (--peck-max-points 0), attempt 0 is
     logged as method "touch". plunge and touch both False (insert.test_no_touch, a tight hole): no drop run at all,
-    the board height model's plane (attempt 0 logged as a skipped "touch").
-    s["test_plane_bias_deg"] (kill test): the plane given to the tilt searches is tilted about the hole by that much
-    toward s["test_plane_bias_dir_deg"] (tilted_plane); summary["plane"] and the release keep the measured one."""
+    the board height model's plane (attempt 0 logged as a skipped "touch")."""
     if not plunge and not touch:
         print("\n== no plunge, no board touch: the board height model's plane ==", flush=True)
         code, last = 0, {"ok": True, "stage": "skipped", "board_measured": None, "plane": None, "touch_points": [],
@@ -1205,31 +1053,12 @@ def _plunge_then_tilt(cfg: Config, s: dict, out: Path, drop_argv: list, common: 
     plane = use_plane if use_plane is not None else \
         {"point": [float(touch_base[0]), float(touch_base[1]), board_z], "slope": [0.0, 0.0]}
     summary["plane"] = plane
-    # Kill test: the tilt searches get a tilted plane (the measured one stays in summary["plane"] for the release).
-    send_plane, bias_args = use_plane, []
-    bias_deg = float(s.get("test_plane_bias_deg") or 0.0)
-    if bias_deg:
-        bias_dir = float(s.get("test_plane_bias_dir_deg") or 0.0)
-        if use_plane is not None:
-            send_plane = tilted_plane(use_plane, hole_base, bias_deg, bias_dir)
-            if contact_mode:  # recorded in the contact trial's header (the plane it uses is --board-plane)
-                bias_args = ["--probe-bias-deg", f"{bias_deg:g}", "--probe-bias-dir-deg", f"{bias_dir:g}"]
-            tilt = math.degrees(math.atan(math.hypot(*send_plane["slope"])))
-            print(f"\nkill test: board plane tilted {bias_deg:g} deg toward {bias_dir:.1f} deg (base) about the hole; "
-                  f"the plane given is {tilt:.2f} deg off level", flush=True)
-        else:
-            print(f"\nkill test: plane bias {bias_deg:g} deg NOT applied (no board plane: the online probe)", flush=True)
-        summary["test_plane"] = {"bias_deg": bias_deg, "dir_deg": bias_dir, "applied": use_plane is not None,
-                                 "measured": use_plane, "given": send_plane}
     if spiral_common is not None:
-        return _spiral_run(cfg, s, out, spiral_common, summary, board_z, send_plane, spiral_approach_m)
+        return _spiral_run(cfg, s, out, spiral_common, summary, board_z, use_plane, spiral_approach_m)
     stuck = first.get("result") == "stuck" and contact_z is not None
-    if grid is not None:
-        grid.update_from_peck({"first": first}, "plunge")
+    grid.update_from_peck({"first": first}, "plunge")
     start_z = board_z + height_mm / 1000.0
     approach = (height_mm + float(s["approach_known_margin_mm"])) / 1000.0
-    belief = {"xy": [float(v) for v in first["xy"]], "radius_m": min(float(s["located_radius_m"]), error_m),
-              "source": "plunge stuck in the hole mouth"} if stuck else None
     shallow_streak = 0
     lead_idx = 0
     cur_lead = lead
@@ -1243,8 +1072,8 @@ def _plunge_then_tilt(cfg: Config, s: dict, out: Path, drop_argv: list, common: 
             return False
         print("corner-in: no board plane from the touches; normal tilt search", flush=True)
         start_in_hole_m = None
-        cur_common = [*common_prefix, *map(str, search_args(lead, lead_candidates[0][1], s, pattern or "lines",
-                                                            error_m, start_in_hole_m=0.0))]
+        cur_common = [*common_prefix, *map(str, search_args(lead, lead_candidates[0][1], s, error_m,
+                                                            start_in_hole_m=0.0))]
     cur_grid = grid
     for k in range(1, attempts + 1):
         if k > 1:  # upright and at the start height again (a failed run leaves the peg tilted, anywhere)
@@ -1254,45 +1083,29 @@ def _plunge_then_tilt(cfg: Config, s: dict, out: Path, drop_argv: list, common: 
                                                          *_tool_and_load_args(s, tool, dq), *_backstop(s), "--yes"]) != 0:
                 summary["stopped"] = f"the reset before attempt {k} failed (the peg caught?)"
                 return False
-        plane_args = (["--board-plane", *(f"{v:.6f}" for v in send_plane["point"]),
-                       *(f"{v:.6f}" for v in send_plane["slope"]), *bias_args]
-                      if send_plane is not None else ["--probe-points", "0"])
+        plane_args = (["--board-plane", *(f"{v:.6f}" for v in use_plane["point"]),
+                       *(f"{v:.6f}" for v in use_plane["slope"])]
+                      if use_plane is not None else [])
         argv = [s["robot_ip"], "tilt-slide", f"{CONTAINER_RUN_DIR}/attempt_{k}.csv", "--approach", f"{approach:.4f}",
                 *cur_common, "--board-z", f"{board_z:.6f}", *plane_args,
                 "--posture", "start", "--result", f"{CONTAINER_RUN_DIR}/attempt_{k}.json"]
-        if contact_mode and not dry_run:
-            argv += ["--trial-dir", f"{CONTAINER_RUN_DIR}/trial_{k}"]
-        plan = None
-        if cur_grid is not None:
-            plan, extra = grid_args(cur_grid, s, cur_lead, error_m, out, k)
-            argv += extra
-        elif belief is not None:
-            argv += ["--located-xy", f"{belief['xy'][0]:.6f}", f"{belief['xy'][1]:.6f}",
-                     "--located-radius", f"{belief['radius_m']:.4f}"]
-        if k == 1 and stuck and not contact_mode:  # compliant over the same spot: the hold presses the peg in from the hole mouth
+        plan, extra = grid_args(cur_grid, s, cur_lead, error_m, out, k)
+        argv += extra
+        if k == 1 and stuck:  # compliant over the same spot: the hold presses the peg in from the hole mouth
             in_depth = max(0.001, min(0.002, board_z - contact_z - 0.0005))
             argv += ["--plunge", f"{board_z:.6f}", "--plunge-in-depth", f"{in_depth:.4f}"]
-        if plan is not None:
-            where = (("compliant plunge at the stuck spot, then " if k == 1 and stuck else "") + grid_text(cur_grid, plan))
-        elif k == 1 and stuck:
-            where = f"compliant plunge at the stuck spot, then located search {belief['radius_m'] * 1e3:g} mm about it"
-        elif belief:
-            where = (f"located search about ({belief['xy'][0] * 1e3:.2f}, {belief['xy'][1] * 1e3:.2f}) mm, from a "
-                     f"{belief['source']}")
-        else:
-            where = "the vision hole's error disc"
+        where = ("compliant plunge at the stuck spot, then " if k == 1 and stuck else "") + grid_text(cur_grid, plan)
         print(f"\n== tilt search attempt {k}/{attempts}: {where} (board plane from the touch) ==", flush=True)
         code = peg_search(cfg, s, out, argv)
         result_file = out / f"attempt_{k}.json"
         last = json.loads(result_file.read_text()) if result_file.exists() else \
             {"ok": False, "stage": "unknown", "error": f"peg_search exited {code} without a result"}
-        summary["attempts"].append({"attempt": k, "exit": code, "belief_used": belief, "grid_plan": plan, **{
+        summary["attempts"].append({"attempt": k, "exit": code, "grid_plan": plan, **{
             key: last.get(key) for key in ("ok", "stage", "error", "plunge", "outcomes", "inserted", "hold_xy",
                                            "dip_lead", "end_tip")}})
         if last.get("plunge") not in (None, "none"):
             print(f"plunge: {last['plunge']}")
-        if cur_grid is not None:
-            grid_update(cur_grid, s, last, out, k)
+        grid_update(cur_grid, s, last, out, k)
         if last.get("inserted"):
             print(f"\ninserted on tilt search attempt {k}")
             summary["inserted_by"] = last
@@ -1305,7 +1118,7 @@ def _plunge_then_tilt(cfg: Config, s: dict, out: Path, drop_argv: list, common: 
         # insert.multi_line_attempts (submission's retry, 2026-12-03): an attempt given several lines (planned lines +
         # room for jam searches) counts for that many; after this many such attempts, stop (submission regrasps).
         multi_cap = s.get("multi_line_attempts")
-        lines_given = int(argv[len(argv) - 1 - argv[::-1].index("--lines") + 1]) if "--lines" in argv else 1
+        lines_given = int(extra[extra.index("--lines") + 1])
         if multi_cap is not None and lines_given > 1 and k >= int(multi_cap) and k < attempts:
             print(f"stopping after {k} attempt(s) of {lines_given} lines each (insert.multi_line_attempts "
                   f"{int(multi_cap)})", flush=True)
@@ -1319,25 +1132,17 @@ def _plunge_then_tilt(cfg: Config, s: dict, out: Path, drop_argv: list, common: 
                 and common_prefix is not None and k < attempts):
             lead_idx = (lead_idx + 1) % len(lead_candidates)
             cur_lead, new_slide = lead_candidates[lead_idx]
-            cur_common = [*common_prefix, *map(str, search_args(cur_lead, new_slide, s, pattern or "lines",
-                                                                 error_m, start_in_hole_m=start_in_hole_m))]
-            if cur_grid is not None and free_hole is not None:
+            cur_common = [*common_prefix, *map(str, search_args(cur_lead, new_slide, s, error_m,
+                                                                 start_in_hole_m=start_in_hole_m))]
+            if free_hole is not None:
                 cur_grid = make_grid(s, hole_base, error_m, cur_lead, new_slide, free_hole,
                                      line_plan(cur_lead, s, error_m)["spacing_m"])
             print(f"switching to symmetric lead {cur_lead['lead']} (slide {math.degrees(new_slide):+.1f} deg) "
                   f"for attempt {k + 1}", flush=True)
-        if cur_grid is not None:
-            continue
-        belief = next_belief(last, cur_lead, s, belief, prior_xy=belief["xy"] if belief else hole_base[:2],
-                             prior_radius=belief["radius_m"] if belief else error_m, max_radius=error_m)
-        summary["belief"] = belief
-        if belief is not None:
-            print(f"belief now: ({belief['xy'][0] * 1e3:.2f}, {belief['xy'][1] * 1e3:.2f}) mm base, "
-                  f"radius {belief['radius_m'] * 1e3:.2f} mm, from a {belief['source']}")
     return False
 
 
-# ---------------------------------------------------------------- the belief grid (beliefgrid, --search grid)
+# ---------------------------------------------------------------- the belief grid (beliefgrid)
 def make_grid(s: dict, hole_base, error_m: float, lead: dict, slide: float, free, spacing: float):
     return beliefgrid.HoleGrid(hole_base[:2], error_m, lead, slide, free, spacing,
                                p_detect=float(s.get("grid_p_detect", 0.8)), p_true=float(s.get("grid_p_true", 0.9)))
@@ -1749,30 +1554,21 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                                                slide, s, error_m)
         candidates = [(lead, slide)]
     clearance_mm = float(holes[args.hole]["clearance_mm"])
-    contact = resolve_contact(cfg, s, args, shape, clearance_mm, args.hole)
     found_count = int(correction["holes"]) if correction is not None else 0
     in_hole_m, corner_in_note = corner_in_plan(lead, s, clearance_mm, found_count, shape=shape,
                                                mode=getattr(args, "corner_in", None))
-    if contact is not None and not s.get("contact_corner_in", True) and getattr(args, "corner_in", None) != "on":
-        in_hole_m = None
-        corner_in_note = f"corner-in: off in contact mode {contact['mode']} (use --corner-in on to override)"
     line = line_plan(lead, s, error_m)
-    # The round peg: straight lines always (no corners to lead with, no yaw error to search over).
-    pattern = args.pattern or ("lines" if shape == "round" else s.get("pattern") or entry["pattern"])
-    # peg_search --start-in-hole needs lines and a given board plane (insert.method plunge: the touches give it)
-    run_method = args.method or s.get("method", "plunge")
-    if in_hole_m is not None and (pattern != "lines" or run_method != "plunge"):
-        why = f"the {pattern} pattern" if pattern != "lines" else f"method {run_method}"
-        corner_in_note = f"corner-in: not with {why} (it needs lines and the touches' board plane); normal tilt search"
+    method = args.method or s.get("method", "plunge")
+    if method not in METHODS:
+        raise PipelineError(f"insert.method / --method: {' or '.join(METHODS)}, not {method}")
+    if in_hole_m is not None and method == "spiral":
+        corner_in_note = "corner-in: not with method spiral"
         in_hole_m = None
-    if run_method == "spiral" and contact is not None:
-        raise PipelineError(f"--method spiral and contact mode {contact['mode']} exclude each other (the contact "
-                            "episode takes over a tilt search's dip)")
-    if in_hole_m is None and s.get("require_corner_in") and run_method == "spiral":
+    if in_hole_m is None and s.get("require_corner_in") and method == "spiral":
         raise PipelineError(f"{args.hole}: insert.require_corner_in, but the spiral search slides the upright peg over "
                             "the board; not moving")
     if in_hole_m is None and s.get("require_corner_in"):
-        # insert.require_corner_in (kill test 2026-12-13): a corner sliding over the board scrapes its surface; refuse
+        # insert.require_corner_in: a corner sliding over the board scrapes its surface; refuse
         # before any motion rather than start a tilt search from on the board
         raise PipelineError(f"{args.hole}: insert.require_corner_in, but this insert would start the tilt search on the "
                             f"board ({corner_in_note or 'no corner-in lead for this shape and hole'}); not moving")
@@ -1780,11 +1576,9 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
     if (in_hole_m is not None and args.attempts is None and not (override and "attempts" in override)
             and (attempts_clr is None or clearance_mm <= float(attempts_clr))):
         attempts = min(attempts, int(s.get("corner_in_attempts", 2)))
-    # How later attempts are aimed: the belief grid (lines only; the spiral keeps the hold / dip belief).
-    search = (getattr(args, "search", None) or s.get("search") or "grid") if pattern == "lines" else "belief"
+    # The attempts are aimed by the hole's probability grid.
     free_hole = free_region(entry, holes, args.hole, table_name)[0]
-    grid = make_grid(s, hole_base, error_m, lead, slide, free_hole,
-                     line["spacing_m"]) if search == "grid" else None
+    grid = make_grid(s, hole_base, error_m, lead, slide, free_hole, line["spacing_m"])
     min_centre_mm = float(s.get("centre_min_clearance_mm", 0.5))
     insert_depth_m = (float(s["tight_insert_depth_m"])
                       if clearance_mm < min_centre_mm and s.get("tight_insert_depth_m") is not None
@@ -1793,25 +1587,21 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                       if getattr(tool, "grasp_width_mm", None) else [])
     common_prefix = [*map(str, s["peg_search_options"]), *_tool_and_load_args(s, tool, dq), *min_grasp_args,
                      *posture_args(tool),
-                     "--probe-radius", f"{s['probe_radius_m']:g}", "--hole-xy", f"{hole_base[0]:.6f}", f"{hole_base[1]:.6f}",
+                     "--hole-xy", f"{hole_base[0]:.6f}", f"{hole_base[1]:.6f}",
                      "--board-z", f"{hole_base[2]:.6f}", "--insert-depth", f"{insert_depth_m:g}",
-                     "--lift-at-end", "--yes", *(contact["args"] if contact is not None else [])]
-    common = [*common_prefix, *map(str, search_args(lead, slide, s, pattern, error_m, start_in_hole_m=in_hole_m))]
+                     "--lift-at-end", "--yes"]
+    common = [*common_prefix, *map(str, search_args(lead, slide, s, error_m, start_in_hole_m=in_hole_m))]
     # insert.method spiral: one peg_search spiral run (its common options; --approach, --board-z / --board-plane later)
-    sp_plan = spiral_plan(s, clearance_mm, error_m) if run_method == "spiral" else None
+    sp_plan = spiral_plan(s, clearance_mm, error_m) if method == "spiral" else None
     spiral_common = ([*map(str, s["peg_search_options"]), *_tool_and_load_args(s, tool, dq), *min_grasp_args,
                       *posture_args(tool), "--hole-xy", f"{hole_base[0]:.6f}", f"{hole_base[1]:.6f}",
                       "--insert-depth", f"{insert_depth_m:g}", "--lift-at-end", "--yes", *sp_plan["args"]]
                      if sp_plan is not None else None)
 
-    # Peck (holes with >= insert.peck_min_clearance_mm): position-controlled pecks on a grid about the vision hole.
-    # Robot 2026-11-21, hexagon_c3mm near the base: the tilt search's Cartesian impedance lagged 3-11 mm in z there,
-    # the internal joint position controller 0.2-0.6 mm.
     # plunge (insert.method, the default): one position-controlled plunge at the vision hole; not in: the board's
     # height touched beside the hole (where the robot thinks the board is), the plunge's contact classified against it
-    # (board / stuck in the hole mouth), then the tilt search attempts from that plane. peck: the grid of plunges.
-    # tilt: the tilt search attempts only (the probe, the compliant plunge).
-    method = args.method or s.get("method", "plunge")
+    # (board / stuck in the hole mouth), then the tilt search attempts from that plane. The internal joint position controller does it:
+    # the tilt search's Cartesian impedance lagged 3-11 mm in z near the base, that one 0.2-0.6 mm (2026-11-21).
     # The board's height as the robot touches it (boardheight, 2026-11-23): vision's is 1-2 mm low, smoothly over the
     # board, plus the held peg's own offset. The peck aims at the predicted board (its "in the air" test is 2 mm above
     # it), and once the model knows the board's slope one touch beside the hole replaces the three.
@@ -1852,10 +1642,8 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
         n_touches = 1
     # No plunge into tight holes (insert.no_plunge_max_clearance_mm; 2026-11-25: 5 of 25 went in at 0.2 mm, each miss
     # ~8-10 s): the peck run only touches the board (at least once: this grasp's height), the tilt search follows.
-    # Also skip plunge in D3 contact mode (tilt_slide.h forbids contact_handoff && plunges()).
-    no_plunge = (contact is not None) or method == "spiral" or \
-        (method == "plunge" and clearance_mm <= float(s.get("no_plunge_max_clearance_mm", -1.0)))
-    # insert.test_no_touch (kill test, stripped sensing): a tight hole may go without its touch when the board height
+    no_plunge = method == "spiral" or clearance_mm <= float(s.get("no_plunge_max_clearance_mm", -1.0))
+    # insert.test_no_touch: a tight hole may go without its touch when the board height
     # model predicts the height there; the tilt search then starts from the model's plane. Not with the merged FCI
     # approach (the touch run carries it).
     no_touch_ok = ((bool(s.get("test_no_touch", False)) or spiral_model) and z_hole_pred is not None
@@ -1875,7 +1663,7 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
               f"RMS): " + (f"the board at the hole {peck_board_z * 1e3:.2f} mm (vision {z_vision_hole * 1e3:.2f}), "
                            f"{'the ' + shape + ' offset known' if shape_known else 'no ' + shape + ' touches yet'}"
                            if z_hole_pred is not None else "the slope not known yet"))
-    peck_argv = [s["robot_ip"], "peck", f"{CONTAINER_RUN_DIR}/peck.csv", *_tool_and_load_args(s, tool, dq),
+    drop_argv = [s["robot_ip"], "peck", f"{CONTAINER_RUN_DIR}/peck.csv", *_tool_and_load_args(s, tool, dq),
                  *_free_speed_args(s), *min_grasp_args,
                  "--hole-xy", f"{hole_base[0]:.6f}", f"{hole_base[1]:.6f}", "--board-z", f"{peck_board_z:.6f}",
                  # tight holes: tight_insert_depth_m like the tilt search (2026-11-23, round_c0p03mm: the plunge went
@@ -1895,7 +1683,7 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
     plunge_points = 0 if no_plunge else (
         int(s.get("plunge_grid_points", 7))
         if clearance_mm >= float(s.get("plunge_grid_min_clearance_mm", 2.0)) else 1)
-    drop_argv = [*peck_argv, "--peck-max-points", str(plunge_points), *touch_args]
+    drop_argv = [*drop_argv, "--peck-max-points", str(plunge_points), *touch_args]
     if hmodel is not None or n_touches == 3:
         def record_touches(points):  # `out` (this run's folder) is set below, before the plunge calls this
             z_vision = [boardheight.vision_height(peg_raw_board, data["board_surface_z_m"], p) for p in points]
@@ -1916,8 +1704,7 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                      f"one board touch at [{pts_str}] mm on the height model's slope" if n_touches == 1 else
                      "the board height model's plane (no touch)")
         if no_plunge:
-            why = f"contact mode {contact['mode']}" if contact is not None else f"clearance {clearance_mm:g} mm <= insert.no_plunge_max_clearance_mm"
-            print(f"no plunge ({why}): {board_how}, then "
+            print(f"no plunge (clearance {clearance_mm:g} mm <= insert.no_plunge_max_clearance_mm): {board_how}, then "
                   f"up to {attempts} tilt search attempts")
         else:
             print(f"plunge: position-controlled at the {'predicted' if z_hole_pred is not None else 'vision'} board "
@@ -1929,35 +1716,22 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
               f"yaw passes 0 / +-{sp_plan['yaw_step_deg']:g} deg, at most {sp_plan['timeout_s']:g} s; first the "
               + ("board height model's plane (no touch)" if skip_drop else
                  f"{n_touches} board touch(es) beside the hole (no plunge)"))
-    if method == "peck":
-        print(f"peck search: position-controlled pecks about the vision hole ({' '.join(map(str, s.get('peck_options', [])))})")
-    print(f"tilt search{' (not used)' if method in ('peck', 'spiral') else ''}: lead {lead['lead']} of {table_name}, slide {math.degrees(slide):+.1f} deg in base "
-          f"(preferred {preferred:g}), {pattern}, {error_m * 1e3:g} mm hole error disc; peg tip "
+    print(f"tilt search{' (not used)' if method == 'spiral' else ''}: lead {lead['lead']} of {table_name}, slide {math.degrees(slide):+.1f} deg in base "
+          f"(preferred {preferred:g}), {error_m * 1e3:g} mm hole error disc; peg tip "
           f"{np.round(np.asarray(tool.tip_offset) * 1e3, 2)} mm from the TCP ({tip_source})")
-    if pattern == "lines":
-        print(f"lines: {line['lines']} x {line['spacing_m'] * 1e3:.2f} mm ({lead_kind(lead)} lead), centred "
-              f"{line['centre_m'] * 1e3:+.2f} mm across the slide from the hole")
+    print(f"lines: {line['lines']} x {line['spacing_m'] * 1e3:.2f} mm ({lead_kind(lead)} lead), centred "
+          f"{line['centre_m'] * 1e3:+.2f} mm across the slide from the hole")
     if corner_in_note:
         print(corner_in_note)
     if slide_note:
         print(slide_note)
     print(f"start: the tip {height_mm:g} mm above the vision board; " +
-          ("one plunge, then the tilt search" if method == "plunge" else "one peck search" if method == "peck" else
-           ("the board height model's plane (no touch), then one spiral search" if skip_drop else "the board touch, then one spiral search") if method == "spiral" else
-           f"up to {attempts} attempts{', plunge first' if s.get('plunge', True) else ''}"))
+          ("one plunge, then the tilt search" if method == "plunge" else
+           "the board height model's plane (no touch), then one spiral search" if skip_drop else
+           "the board touch, then one spiral search"))
 
     now = datetime.datetime.now()
     out = session.path / "insert" / now.strftime("%Y-%m-%d_%H%M%S")
-    approach_first = (height_mm + float(s["approach_margin_mm"])) / 1000.0
-    first_argv = [s["robot_ip"], "tilt-slide", f"{CONTAINER_RUN_DIR}/attempt_1.csv", "--approach",
-                  f"{approach_first:.4f}", "--probe-points", str(int(s["probe_points"])), *common,
-                  "--result", f"{CONTAINER_RUN_DIR}/attempt_1.json"]
-    if contact is not None and not args.dry_run:
-        first_argv += ["--trial-dir", f"{CONTAINER_RUN_DIR}/trial_1"]
-    plunge_argv = ["--plunge", f"{hole_base[2]:.6f}",
-                   "--plunge-in-depth", f"{float(s.get('plunge_in_depth_mm', 3.0)) / 1000.0:.4f}"]
-    if s.get("plunge", True) and contact is None:  # straight down first: a loose hole takes the peg without a search
-        first_argv += plunge_argv
     no_release = bool(getattr(args, "no_release", False))
     peg_travel, hand_travel = travel_heights(s)
     use_libfranka_travel = s.get("travel", "libfranka") == "libfranka" and extract_ik_seed(probe_argv) is not None
@@ -1974,12 +1748,10 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                         *(["--release-lift-to-z", f"{rel_z:.5f}"] if rel_z is not None else
                           ["--release-lift-m", f"{float(s['lift_m']):.5f}"])]
         drop_argv = [*drop_argv, *release_args]
-        peck_argv = [*peck_argv, *release_args]
         common_prefix = [*common_prefix, *_free_speed_args(s), *release_args]
         common = [*common, *_free_speed_args(s), *release_args]
         if spiral_common is not None:
             spiral_common = [*spiral_common, *_free_speed_args(s), *release_args]
-        first_argv = [*first_argv, *_free_speed_args(s), *release_args]
     if merge_approach:
         seed = extract_ik_seed(probe_argv)
         t_z = float(hole_base[2]) + height_mm / 1000.0
@@ -1988,8 +1760,6 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                          *(["--travel-z", f"{tr_z:.6f}"] if tr_z is not None else []),
                          "--target-z", f"{t_z:.6f}"]
         drop_argv = [*drop_argv, *approach_args]
-        peck_argv = [*peck_argv, *approach_args]
-        first_argv = [*first_argv, *(_free_speed_args(s) if not merge_release else []), *approach_args]
     if args.dry_run:  # nothing is written: peg_search gets a temporary folder to mount
         out = Path(tempfile.mkdtemp(prefix="insert_dry_"))
         if use_libfranka_travel and not merge_approach:
@@ -2017,7 +1787,7 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                 if peg_search(cfg, s, out, [*drop_argv[:2], f"{CONTAINER_RUN_DIR}/dry_touch.csv", *drop_argv[3:],
                                             "--dry-run"]) != 0:
                     raise PipelineError("peg_search refused the touch options (above)")
-        elif method == "plunge" and skip_drop:  # no drop run: attempt 1's tilt search on the model's plane
+        elif skip_drop:  # no drop run: attempt 1's tilt search on the model's plane
             model_plane = [float(hole_base[0]), float(hole_base[1]), float(z_hole_pred),
                            *(float(v) for v in (heights_ctx or {}).get("slope") or [0.0, 0.0])]
             dry = [s["robot_ip"], "tilt-slide", f"{CONTAINER_RUN_DIR}/attempt_1.csv", "--approach",
@@ -2025,8 +1795,8 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                    "--board-z", f"{float(z_hole_pred):.6f}", "--board-plane", *(f"{v:.6f}" for v in model_plane),
                    "--posture", "start", "--result", f"{CONTAINER_RUN_DIR}/attempt_1.json"]
         else:
-            dry = drop_argv if method == "plunge" else peck_argv if method == "peck" else first_argv
-        print(f"\npeg_search, {'the peck search' if method == 'peck' else 'the spiral search' if method == 'spiral' else 'attempt 1'} "
+            dry = drop_argv
+        print(f"\npeg_search, {'the spiral search' if method == 'spiral' else 'attempt 1'} "
               f"(dry run, no connection):")
         if peg_search(cfg, s, out, [*dry[:2], f"{CONTAINER_RUN_DIR}/dry.csv", *dry[3:], "--dry-run"]) != 0:
             raise PipelineError("peg_search refused the options (above)")
@@ -2037,22 +1807,19 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
     out.mkdir(parents=True)
     plan = {"session": session.name, "created": now.isoformat(timespec="seconds"), "hole": args.hole,
             "shape": shape, "hole_base_m": [float(v) for v in hole_base[:3]], "hole_yaw_base_deg": math.degrees(hole_yaw_base),
-            "lead": lead, "lead_table": table_name, "slide_dir_base_deg": math.degrees(slide), "pattern": pattern,
+            "lead": lead, "lead_table": table_name, "slide_dir_base_deg": math.degrees(slide),
             "line_plan": line,
             "corner_in_m": in_hole_m,
             "start_height_mm": height_mm, "attempts": attempts, "tip_offset_tcp_mm": [float(v) * 1e3 for v in tool.tip_offset],
             "tip_source": tip_source, "settings": s, "method": method,
             "vision_hole_base_m": [float(v) for v in vision_base[:3]], "board_correction": correction,
             "joint_offsets_rad": dq, "arm_angle_deg": arm_angle_deg(tool),
-            "search": search,
             "board_height": {"touches": n_touches, "z_hole_predicted_m": z_hole_pred, "z_vision_hole_m": z_vision_hole,
                              "model": hmodel},
-            **({"contact_mode": contact["mode"], "contact_policy": contact["policy"]} if contact is not None else {}),
             **({"path_policy": {"file": policy_name, **{k: v for k, v in policy.items() if k != "leads"}}}
                if policy is not None else {}),
             **({"spiral": {k: v for k, v in sp_plan.items() if k != "args"}} if sp_plan is not None else {}),
-            "peg_search": [str(v) for v in (drop_argv if method in ("plunge", "spiral") else peck_argv if method == "peck"
-                                            else common)],
+            "peg_search": [str(v) for v in drop_argv],
             **({"peg_search_spiral": [str(v) for v in spiral_common]} if spiral_common is not None else {})}
     (out / "plan.yaml").write_text(yaml.safe_dump(plan, sort_keys=False))
 
@@ -2087,151 +1854,14 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
         stop_launch(cfg, s)
 
     summary = {"attempts": [], "inserted": False}
-    if contact is not None:
-        summary["contact_mode"] = contact["mode"]
-        summary["contact_policy"] = contact["policy"]
-    belief, plane, inserted, last = None, None, False, {}
-    # The plunge waits for a run that gets to it: one that failed before (the posture move) left the tip over the hole.
-    plunge_pending = False if contact is not None else bool(s.get("plunge", True))
-    # After a posture move that failed while moving, the later runs skip it (--posture start): the same move fails the
-    # same way (robot 2026-11-21: the force estimate's drift in free air tripped the backstop).
-    skip_posture = False
-    # Where the tip is (base z): from each result's end_tip, plus any lift since; the next approach is its height
-    # above the board (the probed plane, else vision's board + its margin).
-    start_z = float(hole_base[2]) + height_mm / 1000.0
-    tip_z = start_z
-    # A probed plane this far from vision's board at the hole is a contact taken in the air: not reused.
-    plane_max_off = 0.003
-
-    def approach_for_next() -> float:
-        if plane is not None:
-            above = tip_z - float(plane["point"][2]) + float(s["approach_known_margin_mm"]) / 1000.0
-        else:
-            above = tip_z - float(hole_base[2]) + float(s["approach_margin_mm"]) / 1000.0
-        return max(above, 0.003)
-
+    inserted = False
     try:
-        if method in ("plunge", "spiral"):
-            inserted = _plunge_then_tilt(cfg, s, out, drop_argv, common, summary, attempts, height_mm, hole_base,
-                                         touch_base, lead, error_m, grid, tool=tool, dq=dq, heights=heights_ctx,
-                                         plunge=not no_plunge, lead_candidates=candidates, start_in_hole_m=in_hole_m,
-                                         common_prefix=common_prefix, pattern=pattern, free_hole=free_hole,
-                                         contact_mode=(contact is not None), dry_run=bool(args.dry_run),
-                                         touch=not skip_drop, spiral_common=spiral_common,
-                                         spiral_approach_m=spiral_approach(s, height_mm))
-        elif method == "peck":
-            print("\n== peck search: position-controlled pecks about the vision hole ==", flush=True)
-            code = peg_search(cfg, s, out, peck_argv)
-            result_file = out / "peck.json"
-            last = json.loads(result_file.read_text()) if result_file.exists() else \
-                {"ok": False, "stage": "unknown", "error": f"peg_search exited {code} without a result"}
-            summary["attempts"].append({"attempt": 1, "method": "peck", "exit": code, **{
-                key: last.get(key) for key in ("ok", "stage", "error", "inserted", "tried", "board_measured",
-                                               "inserted_xy", "end_tip")}})
-            inserted = bool(last.get("inserted"))
-            if inserted:
-                summary["inserted_by"] = last
-                print(f"\ninserted by the peck search at {np.round(np.asarray(last['inserted_xy']) * 1e3, 2)} mm")
-            elif not last.get("ok"):
-                print(f"\npeck search failed ({last.get('stage')}): {last.get('error')}")
-                if last.get("stage") in ("options", "connect", "unknown"):
-                    summary["stopped"] = f"peg_search could not start: {last.get('error')}"
-        else:
-            k, tries, posture_refunded = 0, 0, False
-            while tries < attempts:
-                k += 1  # the run (its files); tries: the insertion attempts (a failed posture move is not one)
-                tries += 1
-                result_file = out / f"attempt_{k}.json"
-                if k == 1:
-                    argv = list(first_argv)
-                else:
-                    argv = [s["robot_ip"], "tilt-slide", f"{CONTAINER_RUN_DIR}/attempt_{k}.csv", "--approach",
-                            f"{approach_for_next():.4f}", *common, "--result", f"{CONTAINER_RUN_DIR}/attempt_{k}.json"]
-                    if contact is not None and not args.dry_run:
-                        argv += ["--trial-dir", f"{CONTAINER_RUN_DIR}/trial_{k}"]
-                    if plane is not None:
-                        argv += ["--board-plane", *(f"{v:.6f}" for v in plane["point"]),
-                                 *(f"{v:.6f}" for v in plane["slope"])]
-                    else:
-                        argv += ["--probe-points", str(int(s["probe_points"]))]
-                    if belief is not None and grid is None:
-                        argv += ["--located-xy", f"{belief['xy'][0]:.6f}", f"{belief['xy'][1]:.6f}",
-                                 "--located-radius", f"{belief['radius_m']:.4f}"]
-                    if plunge_pending:
-                        argv += plunge_argv
-                    if skip_posture:
-                        argv += ["--posture", "start"]
-                plan = None
-                if grid is not None:
-                    plan, extra = grid_args(grid, s, lead, error_m, out, k)
-                    argv = argv[:argv.index("--result")] + extra + argv[argv.index("--result"):]
-                where = (("plunge, then " if plunge_pending else "") + grid_text(grid, plan)) if plan is not None else \
-                    (f"located search {belief['radius_m'] * 1e3:g} mm about ({belief['xy'][0] * 1e3:.2f}, "
-                     f"{belief['xy'][1] * 1e3:.2f}) mm, from a {belief['source']}") if belief and k > 1 else \
-                    "plunge, then the vision hole's error disc" if plunge_pending else \
-                    "the vision hole's error disc"
-                print(f"\n== attempt {tries}/{attempts}: {where}"
-                      f"{', probed board plane reused' if plane is not None and k > 1 else ''}"
-                      f"{', no posture move' if skip_posture and k > 1 else ''} ==", flush=True)
-                code = peg_search(cfg, s, out, argv)
-                last = json.loads(result_file.read_text()) if result_file.exists() else \
-                    {"ok": False, "stage": "unknown", "error": f"peg_search exited {code} without a result"}
-                if last.get("end_tip"):
-                    tip_z = float(last["end_tip"][2])
-                summary["attempts"].append({"attempt": k, "exit": code, "belief_used": belief, "grid_plan": plan, **{
-                    key: last.get(key) for key in ("ok", "stage", "error", "plunge", "outcomes", "inserted", "hold_xy",
-                                                   "dip_lead", "end_tip", "end_above_board")}})
-                if grid is not None:
-                    grid_update(grid, s, last, out, k)
-                if last.get("plunge") not in (None, "none"):
-                    print(f"plunge: {last['plunge']}")
-                if last.get("stage") in ("run", "done"):
-                    plunge_pending = False  # it plunged, or the run moved the tip away from over the hole
-                if last.get("inserted"):
-                    inserted = True
-                    summary["inserted_by"] = last
-                    print(f"\ninserted on attempt {tries}")
-                    break
-                if last.get("plane") and plane is None:
-                    point, slope = last["plane"]["point"], last["plane"]["slope"]
-                    at_hole = point[2] + slope[0] * (hole_base[0] - point[0]) + slope[1] * (hole_base[1] - point[1])
-                    if abs(at_hole - hole_base[2]) <= plane_max_off:
-                        plane = last["plane"]
-                    else:
-                        print(f"probed plane {(at_hole - hole_base[2]) * 1e3:+.1f} mm from the vision board at the hole: "
-                              f"not reused")
-                if grid is None:
-                    belief = next_belief(last, lead, s, belief, prior_xy=belief["xy"] if belief else hole_base[:2],
-                                         prior_radius=belief["radius_m"] if belief else error_m, max_radius=error_m)
-                if belief is not None:
-                    print(f"belief now: ({belief['xy'][0] * 1e3:.2f}, {belief['xy'][1] * 1e3:.2f}) mm base, "
-                          f"radius {belief['radius_m'] * 1e3:.2f} mm, from a {belief['source']}")
-                if last.get("ok"):
-                    continue  # the run lifted back to its start height
-                error = str(last.get("error"))
-                print(f"\nattempt {k} failed ({last.get('stage')}): {error}")
-                if last.get("stage") in ("options", "connect", "unknown"):
-                    summary["stopped"] = f"peg_search could not start: {error}"
-                    break
-                if last.get("stage") == "posture":
-                    skip_posture = True
-                    print("the posture move failed: the next attempts skip it", end="")
-                    if not posture_refunded:
-                        posture_refunded = True
-                        tries -= 1
-                        print(" (not counted as an attempt)", end="")
-                    print()
-                if tries >= attempts:
-                    break
-                # Back to the start height, up (out of the hole, off the board) or down (a posture move or a lift left
-                # it higher): the next descent is short (robot 2026-11-21: from 19-40 mm up the friction lag was 5-16 mm).
-                dz = start_z - tip_z
-                if abs(dz) > 0.001:
-                    print(f"back to the start height: {'up' if dz > 0 else 'down'} {abs(dz) * 1e3:.1f} mm")
-                    if not lift(cfg, s, out, dz, f"to_start_{k}", tool=tool, dq=dq):
-                        summary["stopped"] = f"the move back to the start height after run {k} failed (the peg caught?)"
-                        break
-                    tip_z = start_z
+        inserted = _plunge_then_tilt(cfg, s, out, drop_argv, common, summary, attempts, height_mm, hole_base,
+                                     touch_base, lead, error_m, grid, tool=tool, dq=dq, heights=heights_ctx,
+                                     plunge=not no_plunge, lead_candidates=candidates, start_in_hole_m=in_hole_m,
+                                     common_prefix=common_prefix, free_hole=free_hole,
+                                     touch=not skip_drop, spiral_common=spiral_common,
+                                     spiral_approach_m=spiral_approach(s, height_mm))
         if inserted:
             if not getattr(args, "no_record", False) and not no_release:
                 found = _centre_and_record(cfg, s, out, session, args, tool, entry, holes, table_name, vision_base,
@@ -2252,7 +1882,7 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                     print(f"\n== release: already opened to {width:g} mm and lifted in merged FCI call ==")
                     summary["release"] = release_record_from_pose(
                         ins_by.get("release_start_pose"), out.name, args.hole, shape,
-                        plane if method not in ("plunge", "spiral") else summary.get("plane"),
+                        summary.get("plane"),
                         hole_base, peck_board_z, tool, dq)
                 elif merge_fci:
                     print(f"\n== release + lift (merged FCI): open to {width:g} mm, " +
@@ -2262,7 +1892,7 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                                 to_z=release_z, release_width_mm=width):
                         summary["stopped"] = "the merged release + lift failed"
                     summary["release"] = release_record(out / "lift_release.json", args.hole, shape, summary,
-                                                        plane if method not in ("plunge", "spiral") else summary.get("plane"),
+                                                        summary.get("plane"),
                                                         hole_base, peck_board_z, tool, dq)
                 else:
                     print(f"\n== release: open the hand to {width:g} mm, " +
@@ -2274,7 +1904,7 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                                   to_z=release_z):
                         summary["stopped"] = "the lift after the release failed"
                     summary["release"] = release_record(out / "lift_release.json", args.hole, shape, summary,
-                                                        plane if method not in ("plunge", "spiral") else summary.get("plane"),
+                                                        summary.get("plane"),
                                                         hole_base, peck_board_z, tool, dq)
         if not inserted and ("stopped" not in summary or "lift" not in summary["stopped"]):
             end_z = float(hole_base[2]) + peg_travel if peg_travel is not None else None
@@ -2284,8 +1914,6 @@ def run(session, args, probe_target, restart_launch: bool = True, raise_on_fail:
                 summary["stopped"] = (summary.get("stopped", "") + "; the final lift failed").lstrip("; ")
     finally:
         summary["inserted"] = inserted
-        if method not in ("plunge", "spiral"):  # _plunge_then_tilt keeps its own (2026-11-21: they were overwritten with null)
-            summary.update(belief=belief, plane=plane)
         (out / "summary.yaml").write_text(yaml.safe_dump(summary, sort_keys=False))
         if restart_launch:
             start_launch(cfg, s)

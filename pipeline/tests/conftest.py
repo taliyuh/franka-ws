@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from board_pipeline import campaign, insert  # noqa: E402
+from board_pipeline import insert  # noqa: E402
 
 REAL = {"robot_program": insert.robot_program}  # for the tests of robot_program itself (subprocess stubbed)
 

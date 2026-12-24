@@ -10,8 +10,7 @@ Uses rl_manip/peg_board_env/tilt_search.py (the simulation the robot's tilt_slid
 Per hole, every lead of the shape's default lead kind (tilt_search.DEFAULT_LEADS; the L-shape's two corners), in
 the hole frame of holes.yaml (profiles.profile_frame, the simulation's too): the slide direction, the lead point
 along and across it from the peg axis (peg_search --peg-radius, --lead-across), and the search sized for the
-simulation's hole error disc (--lead-run-up, --slide-length, --line-spacing, --lines, --spiral-pitch,
---spiral-radius). Leads of one `group` are the same lead turned by the shape's symmetry: `pipeline insert` picks
+simulation's hole error disc (--lead-run-up, --slide-length, --line-spacing, --lines). Leads of one `group` are the same lead turned by the shape's symmetry: `pipeline insert` picks
 the one whose slide direction in the base frame is nearest insert.slide_dir_base_deg.
 
 The dip region (2026-11-21): the lead positions, from the hole centre, at which the lead dips (the hole eroded by
@@ -42,7 +41,7 @@ from peg_board_env.build_xml import build_xml
 from peg_board_env.config import PegBoardConfig
 from peg_board_env.insertion_rl import InsertionRLConfig
 from peg_board_env.tilt_insertion import lead_local_point, slide_direction
-from peg_board_env.tilt_search import (DEFAULT_LEADS, DEFAULT_PATTERNS, TILT_SLIDE_PRELOAD, TiltSearchConfig,
+from peg_board_env.tilt_search import (DEFAULT_LEADS, TILT_SLIDE_PRELOAD, TiltSearchConfig,
                                        lead_geometry, outline, parse_lead)
 
 parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -156,7 +155,6 @@ print("# near_m / far_m: the hole along -d / +d; band_m / along_m: the dip regio
 print("# which it dips) across / along d; eff_band_m: the offsets whose line runs at least "
       f"{args.min_chord * 1e3:g} mm inside it.")
 print("# line_spacing_m: band fraction x the effective band (line_spacing_sim_m: x the projected band, the simulation's).")
-print("# pattern: the simulation's choice (tilt_search.DEFAULT_PATTERNS); config insert.pattern overrides it.")
 print("holes:")
 for hole in extract_board_holes():
     try:
@@ -167,7 +165,6 @@ for hole in extract_board_holes():
     profile = scene.hole_profile
     radius = rl.error_radius(hole.clearance_mm)
     print(f"  {hole.name}:")
-    print(f"    pattern: {DEFAULT_PATTERNS[hole.shape][0]}")
     print(f"    error_m: {radius:.4f}")
     free = free_region(scene)
     print(f"    free_m: {outline_text(free, 2.0e-6) if free is not None else 'null'}")
@@ -190,13 +187,11 @@ for hole in extract_board_holes():
         eff_width = (eff[1] - eff[0]) if eff else 0.0
         spacing_sim = min(cfg.line_spacing, cfg.band_fraction * width)
         spacing = min(cfg.line_spacing, cfg.band_fraction * eff_width) if eff else spacing_sim
-        pitch = min(cfg.line_spacing, cfg.band_fraction * min(width, g.along[1] - g.along[0]))
         run_up = radius + g.near + cfg.line_margin
         slide = run_up + radius + g.far + cfg.line_margin - TILT_SLIDE_PRELOAD
         eff_text = f"[{eff[0]:.5f}, {eff[1]:.5f}]" if eff else "null"
         print(head + f", band_m: [{g.band[0]:.5f}, {g.band[1]:.5f}], along_m: [{g.along[0]:.5f}, {g.along[1]:.5f}], "
               f"eff_band_m: {eff_text}, lead_run_up_m: {run_up:.5f}, slide_length_m: {slide:.5f}, "
               f"line_spacing_m: {spacing:.5f}, line_spacing_sim_m: {spacing_sim:.5f}, "
-              f"lines: {1 + 2 * math.ceil(radius / spacing)}, spiral_pitch_m: {pitch:.5f}, "
-              f"spiral_radius_m: {radius + max(g.near, g.far) + cfg.line_margin:.5f}, "
+              f"lines: {1 + 2 * math.ceil(radius / spacing)}, "
               f"dip_region_m: {outline_text(region) if region is not None else 'null'}}}")

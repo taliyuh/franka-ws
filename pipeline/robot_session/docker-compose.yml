@@ -19,7 +19,7 @@ services:
     environment:
       - HOME=/tmp
       - ROBOT=${ROBOT:-172.16.0.2}  # FCI address; ROBOT=<ip> docker compose run ... for another
-      # Load beyond the Desk end effector (flange frame), passed as $LOAD to peg_search / level_pose.
+      # Load beyond the Desk end effector (flange frame), passed as $LOAD to peg_search.
       # The ROS set_load values (2026-11-19). LOAD= docker compose run ... for none, or LOAD="--load-mass ..." for another.
       - LOAD=${LOAD---load-mass 0.68 --load-com 0.02 -0.10 -0.12}
     volumes:

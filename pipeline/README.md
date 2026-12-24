@@ -31,7 +31,7 @@ After changing code in `src/`, rebuild: `docker exec -it franka_ros bash -ic "cd
 ## Typical run
 
 ```bash
-./pipeline/pipeline new --setup eye_in_hand   # new session
+./pipeline/pipeline new                       # new session
 ./pipeline/pipeline calibrate                 # ~15 min, the arm moves
 ./pipeline/pipeline grasp round               # seat the peg in the V first
 ./pipeline/pipeline check --hole round_c3mm   # dry run, no motion
@@ -43,7 +43,7 @@ Or, instead of `probe` and `release`, put the peg in:
 
 ```bash
 ./pipeline/pipeline insert --hole hexagon_c1mm --dry-run   # no motion
-./pipeline/pipeline insert --hole hexagon_c1mm             # probe approach, tilt search, release, lift
+./pipeline/pipeline insert --hole hexagon_c1mm             # approach, search, release, lift
 ```
 
 Keep the e-stop at hand whenever the arm moves.
@@ -52,7 +52,7 @@ Keep the e-stop at hand whenever the arm moves.
 
 | command | what it does |
 |---|---|
-| `new --setup eye_in_hand` | start a session (a folder in `sessions/`) |
+| `new` | start a session (a folder in `sessions/`) |
 | `calibrate` | where the camera sits on the wrist; also measures the board. Camera parameters and joint offsets come from the config (`--fit-intrinsics`, `--fit-joint-offsets` estimate them instead) |
 | `locate` | measure the board again after it moved |
 | `holes` | list the hole names |
@@ -60,12 +60,12 @@ Keep the e-stop at hand whenever the arm moves.
 | `check --hole H` | show the target, no motion |
 | `probe --hole H` | move the peg tip onto the hole (Enter stops, Enter retracts) |
 | `tip --hole H` | where the peg tip is now |
-| `insert --hole H` | probe approach to 6 mm above the hole, straight down until contact, else up to 5 tilt searches (pipeline/robot_session peg_search), then open the hand and lift 6 cm; no keys. It stops robot.launch for peg_search and starts it again in the background |
+| `insert --hole H` | put the held peg into H: straight down first in the 3 and 1 mm holes, else up to 5 tilt searches, then open the hand and lift; no keys. `--method spiral` runs one spiral search instead |
 | `extract --hole H` | the empty hand pulls the peg out of H: compliant descent until the fingers' roof touches the peg top, grasp (the soft hand fits the peg), compliant pull |
 | `campaign start / run / status / peg` | unattended full-board rounds: every peg 3 -> 1 -> 0.2 mm (row-wise), extracted in between; failed inserts parked in the 3 mm hole |
-| `accuracy` | probe 4 holes, record target vs measured, hold for photos |
-| `repeatability` | how well the arm returns to taught points |
-| `diag` | tests that find where a constant probe error comes from |
+| `submission start / run / status / peg` | one 20-hole ManipulationNet run: pegs from the feeder through 3 -> 1 -> 0.2 -> 0.03 mm |
+| `fix-grasp SHAPE` | re-seat a held peg: into its 3 mm hole and out again |
+| `found` | the holes insert has found, and the board correction they give |
 | `status`, `sessions`, `use NAME` | what is done, list sessions, switch session |
 
 Every command has `--help`.
@@ -73,7 +73,7 @@ Every command has `--help`.
 ## Results
 
 Everything goes to `sessions/<name>/`: `calibration.json`, `board_pose.json`
-(the board in the robot base frame), `targets/`, `accuracy/`, `diagnose/`.
+(the board in the robot base frame), `targets/`, `insert/`, `extract/`, `campaign/`.
 
 | situation | command |
 |---|---|

@@ -44,7 +44,6 @@
 //     within yaw_tol_deg of it; once it crosses it, the target snaps to the measured yaw (no torque). The wiggle: the
 //     target circles a centre that follows the measured yaw (1 s), its amplitude adapted once per cycle so that the
 //     measured yaw swings wiggle_amp_deg, between wiggle_amp_deg and wiggle_amp_deg + yaw_breakaway / k_yaw;
-//   - hold_level (off: the simulation's fixed upright): the tilt search's hold tilt integrator against wrist stiction;
 //   - release: the feed-forward ramps out over release_time; not inserted and lift_at_end: up to the start height with
 //     the lift feed-forward (tilt_slide.h's: the z spring alone sticks), which must follow within lift_timeout;
 //   - moves in the air throw once the target leads the tip sideways by max_move_force / lateral_stiffness; a descent
@@ -156,13 +155,7 @@ struct Config {
   // yaw_rate_filter) the target stops leading the yaw in the way it turns: no spring drives the slip. 0: off.
   double wiggle_max_rate = 0.15;   // rad/s
   double yaw_rate_filter = 0.003;  // s
-  // Hold tilt: off = the simulation's fixed upright; on = tilt_slide.h's hold integrator.
-  bool hold_level = false;
-  double hold_tilt_gain = 2.0;  // 1/s
-  double hold_tilt_limit = 0.035;  // rad
-  double hold_tilt_deadband = 0.0026;  // rad
-  double hold_tilt_freeze_speed = 0.002;  // m/s down
-  double tilt_rate = 0.1;  // rad/s, the start's tilt (and a hold_level correction) turned out
+  double tilt_rate = 0.1;  // rad/s, the start's tilt turned out
   double max_start_tilt = 0.035;  // rad
   double insert_depth = 0.015;  // m below the board
   // Tare and bias press (as tilt_slide.h).
@@ -380,7 +373,7 @@ class SpiralSearch {
       case kPress:
       case kSpiral:
       case kHold: {
-        searchStep(dt, p, twist, yaw_now, tilt_now, full_s, slow_press, slow_hold, &twist_d);
+        searchStep(dt, p, yaw_now, full_s, slow_press, slow_hold, &twist_d);
         break;
       }
       case kRelease: {
@@ -462,8 +455,7 @@ class SpiralSearch {
   double boardShift() const { return board_shift_; }  // m, the touched board above the expected one
   Eigen::Vector2d planeSlope() const { return c_.has_board_plane ? c_.plane_slope : Eigen::Vector2d::Zero(); }
   bool contacted() const { return contacted_; }
-  double contactZ() const { return ref_; }          // the contact height (at contactXy)
-  Eigen::Vector2d contactXy() const { return ref_xy_; }
+  double contactZ() const { return ref_; }          // the contact height
   bool held() const { return captures_ > 0; }
   Eigen::Vector2d holdXy() const { return hold_xy_; }  // the tip at the last capture
   int captures() const { return captures_; }
@@ -473,14 +465,11 @@ class SpiralSearch {
   int wiggles() const { return wiggles_; }
   int buzzes() const { return buzzes_; }
   int yawBrakes() const { return yaw_brakes_; }       // cycles the wiggle's slip brake held the yaw target
-  double yawRate() const { return yaw_rate_; }
   double buzzCap() const { return buzz_cap_; }          // the search press's cap after the buzzes (1: none)
   double holdCap() const { return hold_cap_; }          // the hold force's
-  double buzzLevel() const { return buzz_level_; }      // the drop and recovery, before the caps
   // The press (or hold force) scale now: the drop's level within this phase's cap.
   double buzzScale() const { return std::min(buzz_level_, phase_ == tilt_slide::kHold ? hold_cap_ : buzz_cap_); }
   double buzzRmsPeak() const { return buzz_rms_peak_; }  // rad/s, the largest tilt-rate RMS in contact
-  double buzzRms() const { return std::sqrt(buzz_energy_); }
   double bias() const { return bias_; }
   double biasPress() const { return tared_ ? bias_ * std::min(1.0, (time_ - bias_start_) / bias_ramp_) : 0.0; }
   double meanLag() const { return lag_steps_ > 0 ? lag_sum_ / lag_steps_ : 0.0; }  // m, |path point - tip| on the spiral
@@ -490,15 +479,13 @@ class SpiralSearch {
   double insertTime() const { return insert_time_; }    // s from the descent's start (NaN: not inserted)
   double firstCaptureTime() const { return first_capture_time_; }
   double yawTarget() const { return yaw_d_; }  // rad from the start yaw
-  double yawMeasured() const { return yaw_now_; }
   double yawPeakOffset() const { return yaw_peak_; }  // rad, the largest |measured yaw| on the spiral
   double wiggleAmplitude() const { return wiggle_cmd_; }  // rad, the wiggle's adapted target amplitude
   double tiltCorrection() const { return tilt_correction_.norm(); }
 
  private:
-  void searchStep(double dt, const Eigen::Vector3d& p, const Vector6d& twist, double yaw_now,
-                  const Eigen::Vector3d& tilt_now, double full_s, double slow_press, double slow_hold,
-                  Vector6d* twist_d) {
+  void searchStep(double dt, const Eigen::Vector3d& p, double yaw_now,
+                  double full_s, double slow_press, double slow_hold, Vector6d* twist_d) {
     using namespace tilt_slide;
     const double ref_here = refAt(p.head<2>());
     // Capture (the press and the spiral): a local drop, or below the contact height.
@@ -530,9 +517,6 @@ class SpiralSearch {
         const double ramp = std::min(1.0, phase_time_ / c_.hold_ramp);
         force_ = deep ? 0.0 : (hold_start_force_ + ramp * (c_.hold_force - hold_start_force_)) * slow_hold * buzzScale();
         holdYaw(dt, yaw_now);
-        if (c_.hold_level) {
-          integrateTilt(dt, tilt_now, twist);
-        }
         return;
       }
     }
@@ -681,17 +665,6 @@ class SpiralSearch {
     if (c_.wiggle_max_rate > 0.0 && std::abs(yaw_rate_) > c_.wiggle_max_rate && (yaw_d_ - yaw_now) * yaw_rate_ > 0.0) {
       yaw_d_ = yaw_now;  // the slip brake (Config::wiggle_max_rate)
       ++yaw_brakes_;
-    }
-  }
-
-  // tilt_slide.h's hold integrator (hold_level): the tilt target against the measured tilt beyond the deadband.
-  void integrateTilt(double dt, const Eigen::Vector3d& tilt, const Vector6d& twist) {
-    const double n = tilt.norm();
-    if (n > c_.hold_tilt_deadband && -twist(2) <= c_.hold_tilt_freeze_speed) {
-      tilt_correction_ -= c_.hold_tilt_gain * dt * (n - c_.hold_tilt_deadband) / n * tilt;
-    }
-    if (tilt_correction_.norm() > c_.hold_tilt_limit) {
-      tilt_correction_ *= c_.hold_tilt_limit / tilt_correction_.norm();
     }
   }
 

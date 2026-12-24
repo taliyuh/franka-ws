@@ -71,8 +71,8 @@ def _write(session_path: Path, touches: list[dict]) -> None:
 
 
 # Board touches and found holes (holefit, via insert.correction_entries) taken further than this from arm angle 0
-# (grasp.choose_turn's elbow fallback) carry the posture's own error (about 0.1 mm per degree, rl_manip
-# POSTURE_FINDINGS.md): kept in the files, not fitted.
+# (grasp.choose_turn's elbow fallback) carry the posture's own error (about 0.1 mm per degree,
+# robot_session/README.md): kept in the files, not fitted.
 ELBOW_ZERO_DEG = 1.0
 
 

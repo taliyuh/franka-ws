@@ -4,7 +4,7 @@ FROM ubuntu:22.04
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake git ca-certificates libpoco-dev libeigen3-dev \
-      python3 python3-numpy python3-matplotlib iputils-ping \
+      iputils-ping \
     && rm -rf /var/lib/apt/lists/*
 
 # Examples stay on: communication_test and echo_robot_state are the first checks on the robot.

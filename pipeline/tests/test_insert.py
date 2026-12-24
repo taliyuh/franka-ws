@@ -1,9 +1,8 @@
-"""Offline tests of board_pipeline.insert's search geometry and belief (no robot, no ROS).
+"""Offline tests of board_pipeline.insert's search geometry and its attempts (no robot, no ROS).
 
     cd <workspace>/pipeline && python3 -m pytest tests -q
 
-The robot data tests replay results from sessions/2026-11-19_eye_in_hand_2/insert (2026-11-21) and are skipped if
-that session is not here. PEG_SEARCH_BIN=<build dir>/peg_search also runs peg_search tilt-slide --dry-run with the
+PEG_SEARCH_BIN=<build dir>/peg_search also runs peg_search tilt-slide --dry-run with the
 arguments insert builds for every hole (in the peg-search-libfranka-0.9.2 image).
 """
 
@@ -18,7 +17,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -29,18 +27,10 @@ PIPELINE = Path(__file__).resolve().parents[1]
 TABLE = load_yaml(PIPELINE / "config" / "tilt_leads.yaml")["holes"]
 HOLES = load_yaml(PIPELINE / "config" / "holes.yaml")["holes"]
 S = Config.template()["insert"]
-RUNS = PIPELINE.parent / "sessions" / "2026-11-19_eye_in_hand_2" / "insert"
 
 
 def lead_of(hole: str, k: int = 0) -> dict:
     return TABLE[hole]["leads"][k]
-
-
-def run_json(run: str, name: str) -> dict:
-    path = RUNS / run / name
-    if not path.exists():
-        pytest.skip(f"{path} not here")
-    return json.loads(path.read_text())
 
 
 # ---------------------------------------------------------------- B: lines
@@ -100,30 +90,30 @@ def test_l_shape_line_0_now_covers_both_sides():
 
 def test_search_args_pass_the_plan():
     lead = lead_of("l_shape_c1mm")
-    args = list(map(str, insert.search_args(lead, math.radians(90.0), S, "lines", 0.005)))
+    args = list(map(str, insert.search_args(lead, math.radians(90.0), S, 0.005)))
     plan = insert.line_plan(lead, S, 0.005)
     assert args[args.index("--line-centre") + 1] == f"{plan['centre_m']:.5f}"
     assert args[args.index("--lines") + 1] == str(plan["lines"])
     assert float(args[args.index("--line-spacing") + 1]) == pytest.approx(plan["spacing_m"], abs=1e-5)
 
 
-def test_choose_lead_prefers_the_base_direction_among_equals():
+def test_ordered_leads_prefers_the_base_direction_among_equals():
     entry = TABLE["triangle_c1mm"]
-    lead, slide = insert.choose_lead(entry, 0.0, 90.0, S, 0.005)
+    lead, slide = insert.ordered_leads(entry, 0.0, 90.0, S, 0.005)[0]
     gaps = [abs(math.remainder(math.radians(l["d_deg"]) - math.radians(90.0), 2 * math.pi)) for l in entry["leads"]]
     assert abs(math.remainder(slide - math.radians(90.0), 2 * math.pi)) == pytest.approx(min(gaps))
 
 
-def test_choose_lead_keeps_the_simulations_group_on_a_tie():
+def test_ordered_leads_keeps_the_simulations_group_on_a_tie():
     for hole in ("l_shape_c3mm", "l_shape_c1mm", "l_shape_c0p2mm", "l_shape_c0p03mm"):
-        lead, _ = insert.choose_lead(TABLE[hole], 0.0, 90.0, S, 0.005)
+        lead, _ = insert.ordered_leads(TABLE[hole], 0.0, 90.0, S, 0.005)[0]
         assert lead["group"] == 0, hole
 
 
-def test_choose_lead_takes_fewer_lines():
+def test_ordered_leads_takes_fewer_lines():
     entry = {"leads": [{**lead_of("l_shape_c1mm", 0), "eff_band_m": [-0.0005, 0.0005], "line_spacing_m": 0.0007},
                        lead_of("l_shape_c1mm", 1)]}
-    lead, _ = insert.choose_lead(entry, 0.0, 90.0, S, 0.005)
+    lead, _ = insert.ordered_leads(entry, 0.0, 90.0, S, 0.005)[0]
     assert lead["group"] == 1
 
 
@@ -133,71 +123,20 @@ def test_old_table_is_refused():
         insert.line_plan(old, S, 0.005)
 
 
-# ---------------------------------------------------------------- A1: the dip belief
-def test_dip_belief_on_the_robots_triangle_run():
-    """Robot 2026-11-21 141115, triangle_c1mm, inserted on line 0: the hold (the tip on the hole axis just before
-    it went in) is the hole. The old belief (dip lead + peg_radius along d) was 5.2 mm off it."""
-    result = run_json("2026-11-21_141115", "attempt_1.json")
-    plan = yaml.safe_load((RUNS / "2026-11-21_141115" / "plan.yaml").read_text())
-    lead, truth = plan["lead"], np.asarray(result["hold_xy"])
-    lead = next(l for l in TABLE["triangle_c1mm"]["leads"] if l["lead"] == lead["lead"])
-    d = np.asarray(result["slide_dir"][:2]) / np.linalg.norm(result["slide_dir"][:2])
-    old = np.asarray(result["dip_lead"][:2]) + lead["peg_radius_m"] * d
-    belief = insert.next_belief({**result, "hold_xy": None}, lead, S, None, prior_xy=plan["hole_base_m"][:2],
-                                prior_radius=0.005, max_radius=0.005)
-    new = np.asarray(belief["xy"])
-    print(f"old belief {np.linalg.norm(old - truth) * 1e3:.2f} mm from the hole, new {np.linalg.norm(new - truth) * 1e3:.2f}"
-          f" mm (radius {belief['radius_m'] * 1e3:.2f} mm)")
-    assert np.linalg.norm(old - truth) > S["dip_radius_m"]  # the bug: outside its own radius
-    assert np.linalg.norm(new - truth) < belief["radius_m"]
-    assert abs((new - truth) @ d) < 0.0015  # along the slide (the hole chamfer dips the lead early: ~1.2 mm)
-
-
-def test_dip_belief_geometry():
-    """Synthetic: a lead entering the dip region at (along_m[0], offset) from a hole at H."""
-    lead = lead_of("l_shape_c1mm")
-    d = np.array([0.0, 1.0])
-    a = np.array([-1.0, 0.0])
-    H = np.array([0.40, -0.02])
-    offset = 0.5 * (lead["band_m"][0] + lead["band_m"][1]) + 0.001
-    dip = H + lead["along_m"][0] * d + offset * a
-    xy, half = insert.dip_hole(list(dip) + [0.0], list(d) + [0.0], lead, H, 0.05)
-    assert abs((xy - H) @ d) < 1e-9
-    assert abs((xy - H) @ a) <= half + 1e-9
-    # the prior disc limits the across estimate
-    xy2, half2 = insert.dip_hole(list(dip) + [0.0], list(d) + [0.0], lead, H, 0.002)
-    assert half2 == pytest.approx(0.002) and abs((xy2 - H) @ a) < 1e-9
-
-
-def test_dip_belief_radius_is_capped_by_the_hole_error():
-    result = {"dip_lead": [0.4, -0.03, 0.006], "slide_dir": [0.0, 1.0, 0.0], "expected_hole": [0.4, -0.016]}
-    belief = insert.next_belief(result, lead_of("triangle_c1mm"), S, None, max_radius=0.005)
-    assert belief["radius_m"] <= 0.005
-
-
-# ---------------------------------------------------------------- A3: a hold that jammed
-def test_jammed_hold_gets_the_jam_radius():
-    """Robot 2026-11-21 134814: the plunge stuck, the hold jammed 2.02 mm from the hole (141115's hold, the same
-    hole): outside the 2 mm located radius, inside the jam radius."""
-    jammed = run_json("2026-11-21_134814", "attempt_1.json")
-    truth = np.asarray(run_json("2026-11-21_141115", "attempt_1.json")["hold_xy"])
-    belief = insert.next_belief(jammed, lead_of("triangle_c1mm"), S, None)
-    distance = np.linalg.norm(np.asarray(belief["xy"]) - truth)
-    assert belief["source"].startswith("hold that jammed")
-    assert S["located_radius_m"] < distance < belief["radius_m"] == pytest.approx(S["jam_radius_m"])
-
-
-def test_clean_hold_keeps_the_located_radius():
-    result = {"hold_xy": [0.45, -0.016], "outcomes": ["shallow"], "inserted": False}
-    belief = insert.next_belief(result, lead_of("triangle_c1mm"), S, None)
-    assert belief["radius_m"] == pytest.approx(S["located_radius_m"])
-
-
-def test_a_hold_beats_a_later_dip():
-    hold = insert.next_belief({"hold_xy": [0.45, -0.016], "outcomes": ["jammed"]}, lead_of("triangle_c1mm"), S, None)
-    after = insert.next_belief({"dip_lead": [0.4, -0.03, 0.0], "slide_dir": [0, 1, 0]}, lead_of("triangle_c1mm"), S,
-                               hold)
-    assert after is hold
+def plunge_then_tilt(monkeypatch, tmp_path, fake, hole, attempts, hole_base, touch_base, **kw):
+    """insert._plunge_then_tilt with peg_search replaced: (inserted, its summary)."""
+    monkeypatch.setattr(insert, "peg_search", fake)
+    monkeypatch.setattr(insert, "robot_program", lambda *a, **k: 0)
+    error, hole_base = 0.002, np.array(hole_base)
+    lead = insert.sized_lead(lead_of(hole), float(TABLE[hole]["error_m"]), error)
+    grid = insert.make_grid(S, hole_base, error, lead, math.radians(90.0), TABLE[hole]["free_m"],
+                            insert.line_plan(lead, S, error)["spacing_m"])
+    summary = {"attempts": [], "inserted": False}
+    inserted = insert._plunge_then_tilt(
+        None, S, tmp_path, ["ip", "peck", "/insert/peck.csv", "--result", "/insert/peck.json"],
+        list(map(str, insert.search_args(lead, math.radians(90.0), S, error))), summary, attempts, 6.0, hole_base,
+        np.array(touch_base), lead, error, grid, **kw)
+    return inserted, summary
 
 
 # ---------------------------------------------------------------- A4: the summary of the plunge flow
@@ -232,13 +171,8 @@ def test_plunge_passes_measured_plane_and_avoids_zero_slope_freeze(tmp_path, mon
                     json.dumps({"ok": True, "stage": "done", "inserted": False, "outcomes": ["missed"]}))
             return 0
 
-        monkeypatch.setattr(insert, "peg_search", fake)
-        monkeypatch.setattr(insert, "robot_program", lambda *a, **k: 0)
-        summary = {"attempts": [], "inserted": False}
-        insert._plunge_then_tilt(None, S, tmp_path, ["ip", "peck", "/insert/peck.csv", "--result", "/insert/peck.json"],
-                                 ["--hole-xy", "0.452", "-0.0166"], summary, 1, 6.0,
-                                 np.array([0.452, -0.0166, 0.0065]), np.array([0.43, -0.0166, 0.0065]),
-                                 lead_of("triangle_c1mm"), 0.002)
+        _, summary = plunge_then_tilt(monkeypatch, tmp_path, fake, "triangle_c1mm", 1, [0.452, -0.0166, 0.0065],
+                                      [0.43, -0.0166, 0.0065])
         return seen[1], summary
 
     # With a 3-point measured plane: tilt-slide receives the measured slope
@@ -249,15 +183,14 @@ def test_plunge_passes_measured_plane_and_avoids_zero_slope_freeze(tmp_path, mon
     assert [float(v) for v in argv_plane[i + 1:i + 6]] == pytest.approx([0.452, -0.0166, 0.0064, 0.001, -0.006])
     assert summary["plane"]["slope"] == pytest.approx([0.001, -0.006])
 
-    # Without a measured plane (legacy 1-point): does NOT freeze [0, 0], uses --probe-points 0 (online BoardPlane)
+    # Without a measured plane (legacy 1-point): does NOT freeze [0, 0], peg_search fits one to the contacts (BoardPlane)
     argv_no_plane, _ = run_case({"ok": True, "stage": "done", "inserted": False, "board_measured": 0.0064,
                                  "first": {"xy": [0.452, -0.0166], "tip_z": 0.0063, "result": "board"}})
     assert "--board-plane" not in argv_no_plane
-    assert argv_no_plane[argv_no_plane.index("--probe-points") + 1] == "0"
 
 
-def test_plunge_flow_keeps_its_plane_and_belief(tmp_path, monkeypatch):
-    """_plunge_then_tilt's plane and belief reach summary.yaml (2026-11-21: run()'s finally overwrote them with null)."""
+def test_plunge_flow_keeps_its_plane(tmp_path, monkeypatch):
+    """_plunge_then_tilt's plane reaches summary.yaml, and a hold that jammed the grid."""
     plunge = {"ok": True, "stage": "done", "inserted": False, "board_measured": 0.0065,
               "first": {"xy": [0.452, -0.0166], "tip_z": 0.0065, "result": "board"}}
     attempt = {"ok": True, "stage": "done", "inserted": False, "outcomes": ["jammed"], "hold_xy": [0.4505, -0.0177]}
@@ -267,18 +200,11 @@ def test_plunge_flow_keeps_its_plane_and_belief(tmp_path, monkeypatch):
         (out / name).write_text(json.dumps(plunge if argv[1] == "peck" else attempt))
         return 0
 
-    monkeypatch.setattr(insert, "peg_search", fake)
-    monkeypatch.setattr(insert, "robot_program", lambda *a, **k: 0)
-    summary = {"attempts": [], "inserted": False}
-    common = ["--result-placeholder"]
-    drop = ["ip", "peck", "/insert/peck.csv", "--result", "/insert/peck.json"]
-    ok = insert._plunge_then_tilt(None, S, tmp_path, drop, common, summary, 1, 6.0, np.array([0.452, -0.0166, 0.0065]),
-                                  np.array([0.43, -0.0166, 0.0065]), lead_of("triangle_c1mm"), 0.005)
+    ok, summary = plunge_then_tilt(monkeypatch, tmp_path, fake, "triangle_c1mm", 1, [0.452, -0.0166, 0.0065],
+                                   [0.43, -0.0166, 0.0065])
     assert not ok
     assert summary["plane"]["point"][2] == pytest.approx(0.0065)
-    assert summary["belief"]["source"].startswith("hold that jammed")
-    source = (PIPELINE / "board_pipeline" / "insert.py").read_text()
-    assert 'if method not in ("plunge", "spiral"):' in source  # run()'s finally leaves them
+    assert summary["attempts"][1]["outcomes"] == ["jammed"] and summary["attempts"][1]["grid_plan"]
 
 
 # ---------------------------------------------------------------- peg_search accepts what insert builds
@@ -291,21 +217,17 @@ def test_peg_search_dry_run_takes_every_holes_arguments(tmp_path):
         _, entry = insert.hole_leads(type("C", (), {"workspace": PIPELINE.parent})(), HOLES, name)
         shape = HOLES[name]["shape"]
         error = insert.search_error(S, entry)
-        lead, slide = insert.round_lead(entry, 90.0) if shape == "round" else insert.choose_lead(entry, 0.3, 90.0, S, error)
+        lead, slide = insert.round_lead(entry, 90.0) if shape == "round" else insert.ordered_leads(entry, 0.3, 90.0, S, error)[0]
         lead = insert.sized_lead(lead, float(entry["error_m"]), error)
         argv = ["172.16.0.2", "tilt-slide", f"/out/dry_{name}.csv", "--approach", "0.0075", *map(str, S["peg_search_options"]),
                 "--peg-axis-x", "0", "--peg-axis-y", "0", "--peg-tip-z", "0.15", "--load-mass", "0.68", "--load-com",
-                "0.02", "-0.10", "-0.12", "--probe-radius", "0.025", "--hole-xy", *map(str, hole_xy),
+                "0.02", "-0.10", "-0.12", "--hole-xy", *map(str, hole_xy),
                 "--board-z", str(board_z), "--lift-at-end", "--yes",
-                *map(str, insert.search_args(lead, slide, S, "lines", error)),
-                "--board-plane", "0.43", "-0.0166", str(board_z), "0", "0", "--posture", "start",
-                "--located-xy", "0.4505", "-0.0177", "--located-radius", f"{min(S['jam_radius_m'], error):.4f}", "--hole-error", f"{error:.4f}"]
-        if lead.get("dip_region_m"):  # and the grid's plan (--line-offsets, --hole-xy, --lines) after them
-            spacing = insert.line_plan(lead, S, error)["spacing_m"]
-            g = insert.make_grid(S, np.array([*hole_xy, board_z]), error, lead, slide, entry["free_m"], spacing)
-            _, extra = insert.grid_args(g, S, lead, error, tmp_path, 1)
-            argv = argv[:argv.index("--located-xy")] + ["--hole-error", f"{error:.4f}"] + extra  # grid: no located xy
-        argv.append("--dry-run")
+                *map(str, insert.search_args(lead, slide, S, error)),
+                "--board-plane", "0.43", "-0.0166", str(board_z), "0", "0", "--posture", "start"]
+        spacing = insert.line_plan(lead, S, error)["spacing_m"]
+        g = insert.make_grid(S, np.array([*hole_xy, board_z]), error, lead, slide, entry["free_m"], spacing)
+        argv += [*insert.grid_args(g, S, lead, error, tmp_path, 1)[1], "--dry-run"]
         command = ["docker", "run", "--rm", "-u", f"{os.getuid()}:{os.getgid()}", "-v", f"{binary.parent}:/bin_dir:ro", "-v", f"{tmp_path}:/out",
                    "peg-search-libfranka-0.9.2", "/bin_dir/peg_search", *argv]
         done = subprocess.run(command, capture_output=True, text=True, timeout=120)
@@ -325,7 +247,6 @@ def test_sized_lead_shrinks_run_up_and_slide():
     sized = insert.sized_lead(lead, 0.005, 0.002)
     assert sized["lead_run_up_m"] == pytest.approx(lead["lead_run_up_m"] - 0.003)
     assert sized["slide_length_m"] == pytest.approx(lead["slide_length_m"] - 0.006)
-    assert sized["spiral_radius_m"] == pytest.approx(lead["spiral_radius_m"] - 0.003)
     # still the run-up the simulation sizes: the error + the near rim + 3 mm
     assert sized["lead_run_up_m"] == pytest.approx(0.002 + lead["near_m"] + 0.003, abs=1e-5)
 
@@ -338,16 +259,10 @@ def test_2mm_disc_lines():
 
 def test_search_args_for_2mm():
     lead = insert.sized_lead(lead_of("triangle_c1mm"), 0.005, 0.002)
-    args = list(map(str, insert.search_args(lead, 1.5, S, "lines", 0.002)))
+    args = list(map(str, insert.search_args(lead, 1.5, S, 0.002)))
     assert args[args.index("--hole-error") + 1] == "0.0020"
     assert float(args[args.index("--located-radius") + 1]) <= 0.002
     assert float(args[args.index("--lead-run-up") + 1]) == pytest.approx(lead["lead_run_up_m"], abs=1e-5)
-
-
-def test_belief_radii_capped_at_the_disc():
-    jam = insert.next_belief({"hold_xy": [0.45, -0.016], "outcomes": ["jammed"]}, lead_of("triangle_c1mm"), S, None,
-                             max_radius=0.002)
-    assert jam["radius_m"] == pytest.approx(0.002)
 
 
 # ---------------------------------------------------------------- C.1: centring, the record, the correction
@@ -451,8 +366,8 @@ def test_calibrated_handoff_passes_true_frame_and_joint_offsets(tmp_path, monkey
     cfg = Config(dict(Config.template().data))
     session = SimpleNamespace(cfg=cfg, path=session_dir, name="t")
     args = SimpleNamespace(hole="triangle_c1mm", attempts=None, height=None, tip_from=None, turn=0.0,
-                           no_joint_correction=False, slide_dir=None, pattern=None, method="plunge", here=False,
-                           dry_run=True, no_board_correction=False, no_centre=False, search=None)
+                           no_joint_correction=False, slide_dir=None, method="plunge", here=False,
+                           dry_run=True, no_board_correction=False, no_centre=False)
     insert.run(session, args, probe_target)
     argv = seen["argv"]
     assert "--joint-offsets" in argv
@@ -498,8 +413,8 @@ def test_board_height_model_one_touch_and_predicted_board(tmp_path, monkeypatch,
     cfg = Config(dict(Config.template().data))
     session = SimpleNamespace(cfg=cfg, path=session_dir, name="t")
     args = SimpleNamespace(hole="triangle_c1mm", attempts=None, height=None, tip_from=None, turn=0.0,
-                           no_joint_correction=True, slide_dir=None, pattern=None, method="plunge", here=False,
-                           dry_run=True, no_board_correction=True, no_centre=False, search=None, touches=None)
+                           no_joint_correction=True, slide_dir=None, method="plunge", here=False,
+                           dry_run=True, no_board_correction=True, no_centre=False, touches=None)
     insert.run(session, args, probe_target)
     argv = seen["argv"]
     assert argv.count("--peck-touch") == 0
@@ -564,8 +479,8 @@ def test_dry_run_applies_the_board_correction(tmp_path, monkeypatch, capsys):
     cfg = Config(dict(Config.template().data))
     session = SimpleNamespace(cfg=cfg, path=session_dir, name="t")
     args = SimpleNamespace(hole="triangle_c1mm", attempts=None, height=None, tip_from=None, turn=0.0,
-                           no_joint_correction=False, slide_dir=None, pattern=None, method="peck", here=False,
-                           dry_run=True, no_board_correction=False, no_centre=False, search=None)
+                           no_joint_correction=False, slide_dir=None, method="plunge", here=False,
+                           dry_run=True, no_board_correction=False, no_centre=False)
     insert.run(session, args, probe_target)
     corrected = json.loads((session_dir / "targets" / "triangle_c1mm_corrected.json").read_text())
     assert corrected["T_base_board"][0][3] == pytest.approx(0.45 - 0.0005, abs=1e-5)
@@ -666,7 +581,7 @@ def test_plunge_flow_with_the_grid(tmp_path, monkeypatch):
     monkeypatch.setattr(insert, "peg_search", fake)
     monkeypatch.setattr(insert, "robot_program", lambda *a, **k: 0)
     summary = {"attempts": [], "inserted": False}
-    common = list(map(str, insert.search_args(lead, slide, S, "lines", error)))
+    common = list(map(str, insert.search_args(lead, slide, S, error)))
     drop = ["ip", "peck", "/insert/peck.csv", "--result", "/insert/peck.json"]
     ok = insert._plunge_then_tilt(None, S, tmp_path, drop, common, summary, 5, 6.0, hole_base,
                                   np.array([0.43, -0.0166, 0.0065]), lead, error, grid)
@@ -719,8 +634,8 @@ def test_zero_contact_centre_aborts_release_and_keeps_peg_in_hand(tmp_path, monk
     cfg = Config(dict(Config.template().data))
     session = SimpleNamespace(cfg=cfg, path=session_dir, name="t")
     args = SimpleNamespace(hole="hexagon_c1mm", attempts=None, height=None, tip_from=None, turn=0.0,
-                           no_joint_correction=True, slide_dir=None, pattern=None, method="plunge", here=False,
-                           dry_run=False, no_board_correction=True, no_centre=False, search=None, touches="0")
+                           no_joint_correction=True, slide_dir=None, method="plunge", here=False,
+                           dry_run=False, no_board_correction=True, no_centre=False, touches="0")
     out = insert.run(session, args, probe_target, restart_launch=False, raise_on_fail=False)
     assert out["inserted"] is False
     assert "wall contacts" in out["stopped"]
@@ -917,12 +832,14 @@ def test_shallow_rotates_lead_and_stops_after_two_attempts(tmp_path, monkeypatch
     monkeypatch.setattr(insert, "robot_program", lambda *a, **k: 0)
     lead, slide = candidates[0]
     prefix = ["--hole-xy", "0.5", "-0.015", "--board-z", "0.0065", "--lift-at-end", "--yes"]
-    common = [*prefix, *map(str, insert.search_args(lead, slide, s, "lines", 0.002))]
+    common = [*prefix, *map(str, insert.search_args(lead, slide, s, 0.002))]
     summary = {"attempts": [], "inserted": False}
+    hole_base = np.array([0.5, -0.015, 0.0065])
+    grid = insert.make_grid(s, hole_base, 0.002, lead, slide, entry["free_m"], insert.line_plan(lead, s, 0.002)["spacing_m"])
     ok = insert._plunge_then_tilt(
         None, s, tmp_path, ["ip", "peck", "/insert/peck.csv", "--result", "/insert/peck.json"],
-        common, summary, 5, 6.0, np.array([0.5, -0.015, 0.0065]), np.array([0.48, -0.015, 0.0065]),
-        lead, 0.002, plunge=False, lead_candidates=candidates, common_prefix=prefix, pattern="lines",
+        common, summary, 5, 6.0, hole_base, np.array([0.48, -0.015, 0.0065]),
+        lead, 0.002, grid, plunge=False, lead_candidates=candidates, common_prefix=prefix,
         free_hole=entry["free_m"],
     )
     out = capsys.readouterr().out

@@ -1,5 +1,5 @@
 """Offline tests for pipeline speedups: persistent docker exec container, peg_search move,
-free-air speed args, zero-handover campaign flow, and trimmed contact config defaults."""
+free-air speed args and zero-handover campaign flow."""
 
 from __future__ import annotations
 

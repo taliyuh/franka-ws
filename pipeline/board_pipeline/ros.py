@@ -182,8 +182,7 @@ def controller_states(cfg: Config) -> dict:
 
 def ensure_launch(cfg: Config) -> dict:
     """Start robot.launch (insert.robot_launch, in the background) when no controller_manager answers, as insert and
-    extract do; the controller states afterwards. Older commands (probe, accuracy, repeatability, diag, calibrate)
-    needed a robot.launch started by hand."""
+    extract do; the controller states afterwards."""
     states = controller_states(cfg)
     if states:
         return states
