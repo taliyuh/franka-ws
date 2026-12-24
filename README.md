@@ -71,7 +71,7 @@ The open hand comes down softly until it rests on the peg, closes, and pulls it 
 
 <p align="center">
   <img src="docs/media/belief.webp" width="100%" alt="A heat map of where the hole may be moves and shrinks after each failed slide">
-  <br><sub>One run into an L-shaped hole with a 1 mm gap. The map narrows with every slide, and the fifth goes in.</sub>
+  <br><sub>One run into an L-shaped hole with a 1 mm gap. Orange dots mark where the peg jammed. With each slide the map closes in on the hole, and the fifth goes in.</sub>
 </p>
 
 ### What talks to what
