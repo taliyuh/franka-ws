@@ -314,6 +314,12 @@ struct Config {
   // (0.01 at the settle), above trust_depth: the start's stiction stall became an upright 21 mm from the hole, five
   // attempts alike. 0: none (as before).
   double board_ref_travel = 0.0;
+  // --start-in-hole only: until the tip has moved start_break along the slide, a stall within this much target travel
+  // after the preload is the start's stiction, not a wall: the target goes on and breaks it free (what board_ref_travel
+  // does for a start on the board, which --start-in-hole excludes). Robot 2026-12-21, round_c1mm 1 of 8 inserts: the
+  // preload's 3 N (1 mm x 3000 N/m) did not move the peg, the slide ended "stalled" 0.2 s later after ~0.1 mm. 0: off.
+  double start_grace = 0.0;     // m
+  double start_break = 0.0005;  // m
   // Corner in (2026-11-25, pipeline insert's triangle_c0p2mm: five tilt searches a round from 5 mm before the rim
   // grooved the acrylic): the lead starts lead_run_up before the expected hole centre with lead_run_up inside the
   // hole's near rim, so the descent puts the lead into the hole mouth instead of onto the board. Needs a given board
@@ -533,6 +539,10 @@ class TiltSlide {
     }
     if (c_.start_in_hole && (!c_.has_board_plane || c_.board_ref_travel > 0.0 || c_.spiral)) {
       throw std::runtime_error("tilt-slide: --start-in-hole needs --board-plane, --board-ref-travel 0 and lines");
+    }
+    if (c_.start_grace < 0.0 || c_.start_grace > 0.005 || (c_.start_grace > 0.0 && !c_.start_in_hole) ||
+        c_.start_break <= 0.0) {
+      throw std::runtime_error("tilt-slide: --start-grace in [0, 5] mm, with --start-in-hole");
     }
     if (c_.has_board_plane && (c_.hole_depth >= 0.0 || std::atan(c_.plane_slope.norm()) * 180.0 / M_PI > c_.probe_max_tilt_deg)) {
       throw std::runtime_error("tilt-slide: --board-plane needs a start above the board and a plane within "
@@ -876,6 +886,8 @@ class TiltSlide {
         goal_ = slide_origin_ + travel_ * d_;
         if (travel_ >= c_.preload) {
           history_.clear();
+          start_stuck_ = c_.start_grace > 0.0;
+          start_s_ = p.dot(d_);
           enter(kSlide);
         }
         break;
@@ -934,7 +946,11 @@ class TiltSlide {
         while (history_.front().time < time_ - c_.stall_window) {
           history_.pop_front();
         }
-        if (on_board_for_sure) {  // a stall here is the start's stiction: the target goes on and breaks it free
+        if (start_stuck_ && (p.dot(d_) - start_s_ > c_.start_break || travel_ >= c_.preload + c_.start_grace)) {
+          start_stuck_ = false;
+        }
+        // a stall here is the start's stiction: the target goes on and breaks it free
+        if (on_board_for_sure || start_stuck_) {
           history_.clear();
           history_.push_back({time_, p.dot(d_), travel_});
         } else if (phase_time_ > c_.stall_window && time_ - history_.front().time >= 0.9 * c_.stall_window) {
@@ -1618,6 +1634,8 @@ class TiltSlide {
   double stall_z_ = 0.0;  // tip z the descent's stall test counts from
   double stall_time_ = 0.0;  // s at the lead cap without descent_stall_progress
   double travel_ = 0.0;
+  bool start_stuck_ = false;  // the slide's start, the tip not yet broken free (Config::start_grace)
+  double start_s_ = 0.0;      // the tip along the slide at its start
   double upright_start_ = 0.0;
   double stall_depth_ = 0.0;
   double lag_start_ = 0.0;

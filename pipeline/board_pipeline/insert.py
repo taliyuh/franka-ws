@@ -996,6 +996,9 @@ def search_args(lead: dict, slide_rad: float, s: dict, pattern: str, error_m: fl
         args += ["--board-ref-travel", f"{ref:.5f}"]
     if inside:
         args += ["--start-in-hole"]
+        # the slide's start stiction is not a stall (2026-12-21: round_c1mm's slide ended after 0.1 mm); null / 0: off
+        if float(s.get("start_grace_m") or 0.0) > 0.0:
+            args += ["--start-grace", f"{float(s['start_grace_m']):.4f}"]
     if pattern == "lines":
         args += ["--lines", lines, "--line-spacing", f"{spacing:.5f}"]
     else:

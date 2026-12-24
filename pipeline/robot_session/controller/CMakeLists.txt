@@ -33,6 +33,10 @@ target_link_libraries(tilt_slide_test Eigen3::Eigen)
 add_executable(spiral_search_test spiral_search_test.cpp)
 target_link_libraries(spiral_search_test Eigen3::Eigen)
 
+# The spiral's modal damping (modal_damping.h) against its definition: ./modal_damping_test
+add_executable(modal_damping_test modal_damping_test.cpp)
+target_link_libraries(modal_damping_test Eigen3::Eigen)
+
 # D3 contact episode (docs/rl_io_spec.md v2): the exported network vs its float64 reference rollouts,
 #   ./contact_parity_test ../policies/s1_vi_152.txt ../policies/s1_vi_152_reference.csv
 # the observation builder vs S2's rebuild of the robot's historical dips (sil/reallog_dump.py),

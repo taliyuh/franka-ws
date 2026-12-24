@@ -150,6 +150,12 @@ struct Config {
   double yaw_tol_deg = 0.15;
   double yaw_rate_deg = 6.0;    // deg/s of a pass's target
   double wiggle_adapt = 0.5;    // the amplitude's per-cycle correction exponent
+  // Robot only, the wiggle's slip brake (2026-12-21): the first wiggle leads the yaw by up to the breakaway's 0.17 rad
+  // (10 deg at 2 Hz: the target moves at up to ~2 rad/s); once joint 7 broke free it whipped to 0.19-0.33 rad/s, into
+  // peg_search's 0.3 rad/s rotation guard (1 hold in 3). Above wiggle_max_rate (the measured yaw rate, low-passed at
+  // yaw_rate_filter) the target stops leading the yaw in the way it turns: no spring drives the slip. 0: off.
+  double wiggle_max_rate = 0.15;   // rad/s
+  double yaw_rate_filter = 0.003;  // s
   // Hold tilt: off = the simulation's fixed upright; on = tilt_slide.h's hold integrator.
   bool hold_level = false;
   double hold_tilt_gain = 2.0;  // 1/s
@@ -223,7 +229,7 @@ class SpiralSearch {
     }
     if (!(c_.yaw_breakaway >= 0.0) || !(c_.yaw_torque > 0.0) || c_.yaw_torque > 3.0 || c_.yaw_gain < 0.0 ||
         !(c_.yaw_tol_deg > 0.0) || !(c_.yaw_rate_deg > 0.0 && c_.yaw_rate_deg <= 20.0) || c_.wiggle_adapt < 0.0 ||
-        c_.wiggle_adapt > 1.0) {
+        c_.wiggle_adapt > 1.0 || c_.wiggle_max_rate < 0.0 || !(c_.yaw_rate_filter > 0.0)) {
       throw std::runtime_error("spiral: yaw breakaway >= 0, yaw torque in (0, 3] Nm, gain >= 0, positive tolerance, "
                                "yaw rate in (0, 20] deg/s, wiggle adaptation in [0, 1]");
     }
@@ -266,6 +272,10 @@ class SpiralSearch {
     Eigen::Vector3d tilt_now;
     double yaw_now;
     measure(rotation, &tilt_now, &yaw_now);
+    if (yaw_rate_init_) {
+      yaw_rate_ += ((yaw_now - yaw_now_) / dt - yaw_rate_) * std::min(1.0, dt / c_.yaw_rate_filter);
+    }
+    yaw_rate_init_ = true;
     yaw_now_ = yaw_now;
     const double board_tip = boardAt(p.head<2>());
     const double full = c_.press / c_.z_stiffness;
@@ -462,6 +472,8 @@ class SpiralSearch {
   int passes() const { return passes_; }
   int wiggles() const { return wiggles_; }
   int buzzes() const { return buzzes_; }
+  int yawBrakes() const { return yaw_brakes_; }       // cycles the wiggle's slip brake held the yaw target
+  double yawRate() const { return yaw_rate_; }
   double buzzCap() const { return buzz_cap_; }          // the search press's cap after the buzzes (1: none)
   double holdCap() const { return hold_cap_; }          // the hold force's
   double buzzLevel() const { return buzz_level_; }      // the drop and recovery, before the caps
@@ -666,6 +678,10 @@ class SpiralSearch {
     wiggle_hi_ = std::max(wiggle_hi_, yaw_now - wiggle_centre_);
     const double ramp = std::min(1.0, wiggle_t_ / (0.25 * period));
     yaw_d_ = wiggle_centre_ + ramp * wiggle_cmd_ * std::sin(2.0 * M_PI * c_.wiggle_hz * wiggle_t_);
+    if (c_.wiggle_max_rate > 0.0 && std::abs(yaw_rate_) > c_.wiggle_max_rate && (yaw_d_ - yaw_now) * yaw_rate_ > 0.0) {
+      yaw_d_ = yaw_now;  // the slip brake (Config::wiggle_max_rate)
+      ++yaw_brakes_;
+    }
   }
 
   // tilt_slide.h's hold integrator (hold_level): the tilt target against the measured tilt beyond the deadband.
@@ -742,6 +758,9 @@ class SpiralSearch {
   Eigen::Vector3d p_d_, goal_;
   Eigen::Vector3d tilt_correction_ = Eigen::Vector3d::Zero();
   double yaw_d_ = 0.0, yaw_now_ = 0.0, yaw_lead_ = 0.0, yaw_peak_ = 0.0;
+  double yaw_rate_ = 0.0;  // rad/s, the measured yaw's, low-passed (Config::yaw_rate_filter)
+  bool yaw_rate_init_ = false;
+  int yaw_brakes_ = 0;     // cycles the slip brake held the wiggle's target
   int yaw_err_sign_ = 0;
   double force_ = 0.0, release_force_ = 0.0, lift_ff_ = 0.0;
   static constexpr double bias_ramp_ = 0.5;

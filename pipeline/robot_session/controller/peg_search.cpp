@@ -105,6 +105,7 @@
 #include <franka/robot.h>
 
 #include "arm_angle.h"
+#include "modal_damping.h"
 #include "contact_trial.h"
 #include "policy_episode.h"
 #include "spiral_search.h"
@@ -130,6 +131,13 @@ struct Options {
   Vector6d stiffness = (Vector6d() << 3000.0, 3000.0, 1000.0, 200.0, 200.0, 5.0).finished();
   Vector6d accel_gains = (Vector6d() << 200.0, 200.0, 10.0, 200.0, 200.0, 15.0).finished();
   double damping_ratio = 1.0;
+  // tilt-slide only: every coupled mode damped at this ratio (modal_damping.h) instead of 2 damping_ratio
+  // sqrt(K_i Lambda_ii); the stiffness stays. Robot 2026-12-21: 29 of 50 tilt-search attempts rang on joint 6 at ~40 Hz
+  // into the speed guards, as the spiral did (spiral_gains). Not while a contact episode commands (its own law).
+  // extract too: the pull out of the tight holes rang the same way (0.2 rad/s, +-36 N for 1-2 s) and the peg crept down
+  // in the fingers; hanging low it met the board on the next approach (5 of 11 rung pulls, 0 of 18 quiet), once it
+  // slipped out. <= 0: off, the diagonal damping.
+  double modal_damping = 0.0;
   // Hz, libfranka's low-pass on the commanded torques (1000 = off, libfranka's default 100). Robot
   // 2026-11-05, 2 deg tilts at 200 Nm/rad: 50 (impedance_control.cpp's) and 100 vibrate at ~30 Hz into the
   // speed guard once the wrist breaks free; 1000 tracked them calmly (twice).
@@ -218,6 +226,16 @@ struct Options {
   // The soft gains start at the grasp, with the stiff spring's mean wrench during the press as a feed-forward (the
   // model error, held) and the targets moved to where the hand is: nothing jumps, and the fingers move the hand.
   Vector6d extract_descent_stiffness = (Vector6d() << 3000.0, 3000.0, 4000.0, 200.0, 200.0, 20.0).finished();
+  // 1/s: the descent's x / y spring force integrated into a feed-forward (at most extract_descent_ff_max), frozen at the
+  // roof's contact. Robot 2026-12-21: at 1200 N/m the model's 4-6 N error left the hand 3-5 mm short along x at every
+  // hole; the closing V pulls the hand back over ~4.5 mm, at 4.8 mm it caught on the L-shape (fingers at 25.3 instead of
+  // 21.7 mm, 6 grasps in a row). Stiffer rang on joint 6 (2026-11-27). 0: off.
+  double extract_descent_integral = 0.0;
+  double extract_descent_ff_max = 10.0;  // N
+  // m: only the offset beyond this is integrated. The closing V needs some: its slide presses the peg home (robot
+  // 2026-12-21, offset cancelled whole: the peg seated 0.1-0.2 mm less deep, a binding rectangle slipped out of the
+  // fingers, 1 of 18; at 2.5-4.5 mm none of ~130).
+  double extract_descent_keep = 0.0035;
   double extract_speed = 0.003;          // m/s, the compliant descent
   double extract_contact_force = 4.0;    // N, upward z force change against tracked free-air mean when stalled
   double extract_free_travel = 0.003;    // m of descent before the contact check
@@ -310,6 +328,25 @@ struct Options {
   // spiral mode (spiral_search.h): its --spiral-* options; the start, board, insert depth, stiffness, force sign, bias
   // limit and lift settings from the shared options (copied after parsing).
   spiral_search::Config spiral;
+  // The spiral's gains (robot 2026-12-21). On --stiffness (3000 3000 1000 N/m, 200 Nm/rad tilt) with the damping
+  // sized from the diagonal task inertia at the tip (which inflates the wrist's ~4-5x), joint 6 saw ~30 Nms/rad; its
+  // torque slewed 2200-2500 Nm/s into libfranka's 1000 Nm/s rate limit, the lag turned the damping into a drive, and the
+  // peg rang at ~40 Hz (fx +-30 N) into the 0.3 rad/s rotation guard: in the hold in the 1 mm holes (0/5), in the
+  // spiral on the 0.2 mm holes' rims. With spiral_gains: the whole spiral run damps every coupled mode at its ratio
+  // (D = 2 zeta (Lambda # K), the double diagonalisation, instead of 2 zeta sqrt(K_i Lambda_ii)); the press and the
+  // spiral run on the search set, the hold on the hold set (it floats xy and z on the tip: their stiffness only sizes
+  // the damping), the other phases on --stiffness / --damping-ratio; the gains slew from where they are (a capture
+  // lost after 10 ms does not snap them), the full stiffness per spiral_gain_ramp.
+  bool spiral_gains = true;
+  double spiral_search_k_xy = 1500.0;  // N/m
+  double spiral_search_k_z = 1000.0;   // N/m (the press is a z-spring offset: keep --stiffness's)
+  double spiral_search_k_tilt = 80.0;  // Nm/rad, about base x and y (the yaw keeps --stiffness's)
+  double spiral_search_zeta = 0.7;
+  double spiral_hold_k_xy = 200.0;    // N/m
+  double spiral_hold_k_z = 300.0;     // N/m
+  double spiral_hold_k_tilt = 60.0;   // Nm/rad
+  double spiral_hold_zeta = 0.7;
+  double spiral_gain_ramp = 0.1;  // s
 };
 
 struct Waypoint {
@@ -383,6 +420,8 @@ Options parseOptions(int argc, char** argv) {
       o.accel_gains = readVector6(argv, i, argc, arg);
     } else if (arg == "--cutoff-hz") {
       o.cutoff_hz = std::stod(next());
+    } else if (arg == "--modal-damping") {  // tilt-slide: modal damping at this ratio (0: the diagonal damping)
+      o.modal_damping = std::stod(next());
     } else if (arg == "--damping-ratio") {
       o.damping_ratio = std::stod(next());
     } else if (arg == "--peg-tip-z") {
@@ -491,6 +530,8 @@ Options parseOptions(int argc, char** argv) {
       o.tilt.hole_error = std::stod(next());
     } else if (arg == "--located-radius") {
       o.tilt.located_radius = std::stod(next());
+    } else if (arg == "--start-grace") {  // tilt-slide --start-in-hole: m of target travel a start stall is stiction
+      o.tilt.start_grace = std::stod(next());
     } else if (arg == "--start-in-hole") {  // tilt-slide: the lead starts inside the near rim (needs --board-plane)
       o.tilt.start_in_hole = true;
     } else if (arg == "--start-above-hole") {
@@ -607,6 +648,10 @@ Options parseOptions(int argc, char** argv) {
       o.extract_min_z = std::stod(next());
     } else if (arg == "--extract-stiffness") {
       o.extract_stiffness = readVector6(argv, i, argc, arg);
+    } else if (arg == "--extract-descent-integral") {  // 1/s, the descent's x / y force error integrated (0: off)
+      o.extract_descent_integral = std::stod(next());
+    } else if (arg == "--extract-descent-keep") {  // m, the x / y offset the integral leaves (the V's seating slide)
+      o.extract_descent_keep = std::stod(next());
     } else if (arg == "--extract-descent-stiffness") {
       o.extract_descent_stiffness = readVector6(argv, i, argc, arg);
     } else if (arg == "--extract-pull-stiffness") {
@@ -767,6 +812,20 @@ Options parseOptions(int argc, char** argv) {
       o.spiral.buzz_drop = std::stod(next());
     } else if (arg == "--spiral-buzz-min-cap") {  // the lowest the buzzes cap the press at
       o.spiral.buzz_min_cap = std::stod(next());
+    } else if (arg == "--spiral-search-gains") {  // the press and spiral's k_xy, k_z (N/m), k_tilt (Nm/rad), damping ratio
+      o.spiral_search_k_xy = std::stod(next());
+      o.spiral_search_k_z = std::stod(next());
+      o.spiral_search_k_tilt = std::stod(next());
+      o.spiral_search_zeta = std::stod(next());
+    } else if (arg == "--spiral-hold-gains") {  // the hold's k_xy, k_z (N/m), k_tilt (Nm/rad), damping ratio
+      o.spiral_hold_k_xy = std::stod(next());
+      o.spiral_hold_k_z = std::stod(next());
+      o.spiral_hold_k_tilt = std::stod(next());
+      o.spiral_hold_zeta = std::stod(next());
+    } else if (arg == "--spiral-gains-off") {  // --stiffness, --damping-ratio and the diagonal damping (before 2026-12-21)
+      o.spiral_gains = false;
+    } else if (arg == "--spiral-gain-ramp") {  // s per full stiffness, the gains' slew
+      o.spiral_gain_ramp = std::stod(next());
     } else if (arg == "--spiral-hold-level") {  // the hold's tilt integrator (tilt_slide.h's) instead of fixed upright
       o.spiral.hold_level = true;
     } else if (arg == "--plane-memory") {
@@ -940,6 +999,16 @@ Options parseOptions(int argc, char** argv) {
   if ((o.stiffness.array() <= 0.0).any() || (o.accel_gains.array() <= 0.0).any() ||
       o.damping_ratio <= 0.0) {
     fail("gains and damping ratio must be positive");
+  }
+  if (!(o.modal_damping >= 0.0 && o.modal_damping <= 2.0)) {
+    fail("--modal-damping: a ratio in [0, 2] (0: off)");
+  }
+  if (o.spiral_gains &&
+      (!(o.spiral_search_k_xy > 0.0) || !(o.spiral_search_k_z > 0.0) || !(o.spiral_search_k_tilt > 0.0) ||
+       !(o.spiral_search_zeta > 0.0 && o.spiral_search_zeta <= 2.0) || !(o.spiral_hold_k_xy > 0.0) ||
+       !(o.spiral_hold_k_z > 0.0) || !(o.spiral_hold_k_tilt > 0.0) || !(o.spiral_hold_zeta > 0.0 && o.spiral_hold_zeta <= 2.0) ||
+       !(o.spiral_gain_ramp > 0.0 && o.spiral_gain_ramp <= 1.0))) {
+    fail("--spiral-search-gains / --spiral-hold-gains: stiffness > 0, damping ratio in (0, 2]; --spiral-gain-ramp in (0, 1] s");
   }
   o.tilt.press = o.press;
   o.tilt.insert_depth = o.insert_depth;
@@ -1273,7 +1342,8 @@ void writeResult(const std::string& path, const tilt_slide::TiltSlide* tilt, con
          << ",\n  \"board_shift_m\": " << jsonNumber(spiral->boardShift())
          << ",\n  \"buzzes\": " << spiral->buzzes() << ",\n  \"press_cap\": " << jsonNumber(spiral->buzzCap())
          << ",\n  \"hold_cap\": " << jsonNumber(spiral->holdCap())
-         << ",\n  \"buzz_rms_peak\": " << jsonNumber(spiral->buzzRmsPeak());
+         << ",\n  \"buzz_rms_peak\": " << jsonNumber(spiral->buzzRmsPeak())
+         << ",\n  \"yaw_brakes\": " << spiral->yawBrakes();
   }
   if (tilt != nullptr) {
     file << ",\n  \"expected_hole\": " << jsonVector(tilt->expectedHole().head<2>())
@@ -1420,7 +1490,10 @@ int main(int argc, char** argv) {
     }
     std::cout << "torque command cutoff " << o.cutoff_hz << " Hz" << std::endl;
     std::cout << "law " << o.law << ", tcp " << o.tcp << ", stiffness " << o.stiffness.transpose()
-              << ", press " << o.press << " N, insert press " << o.insert_press << " N" << std::endl;
+              << ", press " << o.press << " N, insert press " << o.insert_press << " N"
+              << (tilt_mode && o.modal_damping > 0.0 ? ", modal damping ratio " + std::to_string(o.modal_damping)
+                                                     : std::string())
+              << std::endl;
     std::cout << "compliance centre " << o.compliance_z * 1e3 << " mm along EE z from the tip"
               << (o.compliance_z != 0.0 ? " (targets and logs stay at the tip)" : "") << std::endl;
     if (hold_psi) {
@@ -1460,6 +1533,8 @@ int main(int argc, char** argv) {
                                           : std::string())
                 << (o.tilt.has_board_plane ? ", given board plane (no probe)" : "")
                 << (o.tilt.start_in_hole ? ", lead starts in the hole (--start-in-hole)" : "")
+                << (o.tilt.start_grace > 0.0 ? ", start grace " + std::to_string(o.tilt.start_grace * 1e3) + " mm"
+                                             : std::string())
                 << (o.tilt.lift_at_end ? ", lift at the end" : "")
                 << (std::isfinite(o.tilt.plunge_board_z)
                         ? ", plunge first (board z " + std::to_string(o.tilt.plunge_board_z * 1e3) + " mm, in the hole " +
@@ -1527,6 +1602,16 @@ int main(int argc, char** argv) {
                                            std::to_string(c.buzz_cap_step) + " x a buzz (at least " +
                                            std::to_string(c.buzz_min_cap) + ")"
                                      : std::string("off"))
+                << "; gains "
+                << (o.spiral_gains
+                        ? "search k_xy " + std::to_string(o.spiral_search_k_xy) + " k_z " + std::to_string(o.spiral_search_k_z) +
+                              " N/m tilt " + std::to_string(o.spiral_search_k_tilt) + " Nm/rad zeta " +
+                              std::to_string(o.spiral_search_zeta) + ", hold k_xy " + std::to_string(o.spiral_hold_k_xy) +
+                              " k_z " + std::to_string(o.spiral_hold_k_z) + " N/m tilt " +
+                              std::to_string(o.spiral_hold_k_tilt) + " Nm/rad zeta " + std::to_string(o.spiral_hold_zeta) +
+                              ", modal damping (double diagonalisation), slew " + std::to_string(o.spiral_gain_ramp) +
+                              " s per full stiffness"
+                        : std::string("off (--stiffness, diagonal damping)"))
                 << std::endl;
     } else if (level_mode) {
       std::cout << "level: rotate about the tip at " << o.level_rate_deg << " deg/s until the peg axis is vertical"
@@ -1592,6 +1677,12 @@ int main(int argc, char** argv) {
       if (!(o.grasp_force >= 20.0 && o.grasp_force <= 70.0) || !(o.grasp_speed > 0.0 && o.grasp_speed <= 0.1) ||
           o.grasp_eps_inner < 0.0 || o.grasp_eps_outer < 0.0 || !(o.grasp_timeout > 0.0)) {
         fail("extract: --grasp-force in [20, 70] N, --grasp-speed in (0, 0.1] m/s, epsilons >= 0, timeout > 0");
+      }
+      if (!(o.extract_descent_integral >= 0.0 && o.extract_descent_integral <= 3.0)) {
+        fail("--extract-descent-integral in [0, 3] 1/s");
+      }
+      if (!(o.extract_descent_keep >= 0.0 && o.extract_descent_keep <= 0.006)) {
+        fail("--extract-descent-keep in [0, 6] mm");
       }
       if ((o.extract_stiffness.array() <= 0.0).any() || o.extract_stiffness(2) < 1000.0 ||
           (o.extract_descent_stiffness.array() <= 0.0).any() || o.extract_descent_stiffness(2) < 1000.0 ||
@@ -2249,6 +2340,7 @@ int main(int argc, char** argv) {
       Vector6d k = k_stiff;
       Vector6d hold_ff = Vector6d::Zero();   // the stiff spring's mean wrench during the press (x y, tilt, yaw)
       Vector6d spring_sum = Vector6d::Zero();
+      Eigen::Vector2d descent_ff = Eigen::Vector2d::Zero();  // x / y (Options::extract_descent_integral)
       int spring_n = 0;
       Vector6d spring = Vector6d::Zero();    // the previous cycle's stiffness wrench
       int phase = kDescend;
@@ -2393,12 +2485,14 @@ int main(int argc, char** argv) {
           z_d = contact_z - press / k(2);
           if (phase == kPress && phase_t > 0.2) {
             spring_sum += spring;
+            spring_sum.head<2>() += descent_ff;
             ++spring_n;
           }
           if (phase == kPress && phase_t > 0.5) {
             // Soft from here: the held wrench as a feed-forward, the targets where the hand is (z keeps its press).
             hold_ff = spring_sum / std::max(1, spring_n);
             hold_ff(2) = 0.0;
+            descent_ff.setZero();  // in hold_ff from here
             k = k_soft;
             p_d.head<2>() = p.head<2>();
             r_d = pose.linear();
@@ -2411,6 +2505,10 @@ int main(int argc, char** argv) {
                 grasp_ok = gripper.grasp(o.grasp_width, o.grasp_speed, o.grasp_force, o.grasp_eps_inner,
                                          o.grasp_eps_outer);
                 grasp_width_seated = gripper.readOnce().width;
+                if (!grasp_ok) {
+                  std::cerr << "extract: the grasp reported failure with the fingers at " << grasp_width_seated * 1e3
+                            << " mm (commanded " << o.grasp_width * 1e3 << " mm)" << std::endl;
+                }
               } catch (const std::exception& ex) {
                 std::cerr << "extract: grasp: " << ex.what() << std::endl;
                 grasp_ok = false;
@@ -2548,8 +2646,21 @@ int main(int argc, char** argv) {
         scaled.tail<3>() *= 2.0;
         const Vector6d damping = 2.0 * o.damping_ratio * (k.cwiseProduct(lambda_c.diagonal())).array().sqrt();
         spring = cs.a.transpose() * (-k.cwiseProduct(scaled));
-        Vector6d wrench =
-            spring - cs.a.transpose() * damping.cwiseProduct(centreTwistError(cs, twist, twist_d)) + hold_ff;
+        const Vector6d twist_error_c = centreTwistError(cs, twist, twist_d);
+        const Vector6d damp = o.modal_damping > 0.0
+                                  ? Vector6d(modalDamping(lambda_c, k, o.modal_damping) * twist_error_c)
+                                  : Vector6d(damping.cwiseProduct(twist_error_c));
+        Vector6d wrench = spring - cs.a.transpose() * damp + hold_ff;
+        if (o.extract_descent_integral > 0.0 && phase == kDescend) {
+          const double pull_xy = spring.head<2>().norm(), keep = k(0) * o.extract_descent_keep;
+          if (pull_xy > keep) {
+            descent_ff += o.extract_descent_integral * dt * (1.0 - keep / pull_xy) * spring.head<2>();
+          }
+          if (descent_ff.norm() > o.extract_descent_ff_max) {
+            descent_ff *= o.extract_descent_ff_max / descent_ff.norm();
+          }
+        }
+        wrench.head<2>() += descent_ff;
         Vector7d tau_d = jacobian.transpose() * wrench + coriolis;
         const Eigen::Matrix<double, 7, 6> jacobian_bar = mass_inverse * jacobian.transpose() * lambda;
         const Matrix7d nullspace = Matrix7d::Identity() - jacobian.transpose() * jacobian_bar.transpose();
@@ -3309,6 +3420,8 @@ int main(int argc, char** argv) {
     bool tilt_finished = false;
     const double psi_start = psiOf(start_q);
     double last_psi = psi_start;
+    Vector6d spiral_k_live = o.stiffness;  // the spiral's gains, slewing toward the phase's set (Options::spiral_gains)
+    double spiral_zeta_live = o.damping_ratio;
 
     auto segmentStart = [&](size_t from) -> size_t {
       const int segment = trajectory[from].segment;
@@ -3345,6 +3458,7 @@ int main(int argc, char** argv) {
       Eigen::Matrix3d rotation_d;
       Vector6d twist_d = Vector6d::Zero();
       Vector6d stiffness_now = o.stiffness;
+      double damping_ratio_now = o.damping_ratio;
       Eigen::Vector3d feed_forward = Eigen::Vector3d::Zero();
       double force = 0.0;  // N along base -z
       int guard = 0;
@@ -3402,6 +3516,27 @@ int main(int argc, char** argv) {
         tilt_phase = command.phase;
         tilt_line = command.line;
         tilt_finished = command.finished;
+        if (o.spiral_gains) {
+          Vector6d k_want = o.stiffness;
+          double zeta_want = o.damping_ratio;
+          if (command.phase == tilt_slide::kHold) {
+            k_want << o.spiral_hold_k_xy, o.spiral_hold_k_xy, o.spiral_hold_k_z, o.spiral_hold_k_tilt, o.spiral_hold_k_tilt,
+                o.stiffness(5);
+            zeta_want = o.spiral_hold_zeta;
+          } else if (command.phase == tilt_slide::kPress || command.phase == tilt_slide::kSpiral) {
+            k_want << o.spiral_search_k_xy, o.spiral_search_k_xy, o.spiral_search_k_z, o.spiral_search_k_tilt,
+                o.spiral_search_k_tilt, o.stiffness(5);
+            zeta_want = o.spiral_search_zeta;
+          }
+          for (int i = 0; i < 6; ++i) {
+            const double k_step = o.stiffness(i) * dt / o.spiral_gain_ramp;
+            spiral_k_live(i) = std::clamp(k_want(i), spiral_k_live(i) - k_step, spiral_k_live(i) + k_step);
+          }
+          const double zeta_step = dt / o.spiral_gain_ramp;
+          spiral_zeta_live = std::clamp(zeta_want, spiral_zeta_live - zeta_step, spiral_zeta_live + zeta_step);
+          stiffness_now = spiral_k_live;
+          damping_ratio_now = spiral_zeta_live;
+        }
       } else if (phase == kFollow) {
         traj_time += dt;
         while (index + 1 < trajectory.size() && trajectory[index + 1].t <= traj_time) {
@@ -3574,9 +3709,17 @@ int main(int argc, char** argv) {
       } else {
         Vector6d scaled = error_c;
         scaled.tail<3>() *= 2.0;
-        const Vector6d damping =
-            2.0 * o.damping_ratio * (stiffness_now.cwiseProduct(task_inertia_c.diagonal())).array().sqrt();
-        wrench_c = -stiffness_now.cwiseProduct(scaled) - damping.cwiseProduct(twist_error_c);
+        if (spiral_mode && o.spiral_gains) {
+          wrench_c = -stiffness_now.cwiseProduct(scaled) -
+                     modalDamping(task_inertia_c, stiffness_now, damping_ratio_now) * twist_error_c;
+        } else if (tilt_mode && o.modal_damping > 0.0 && !(contact_cmd && contact_cmd->active)) {
+          wrench_c = -stiffness_now.cwiseProduct(scaled) -
+                     modalDamping(task_inertia_c, stiffness_now, o.modal_damping) * twist_error_c;
+        } else {
+          const Vector6d damping =
+              2.0 * damping_ratio_now * (stiffness_now.cwiseProduct(task_inertia_c.diagonal())).array().sqrt();
+          wrench_c = -stiffness_now.cwiseProduct(scaled) - damping.cwiseProduct(twist_error_c);
+        }
       }
       Vector6d wrench = cs.a.transpose() * wrench_c;
       wrench(2) -= force;

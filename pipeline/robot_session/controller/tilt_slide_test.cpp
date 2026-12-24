@@ -257,6 +257,20 @@ int main() {
       Plant corner_off = anywhere;
       corner_off.hole.y() = 0.0003;  // the hole 0.3 mm across the slide (the estimate's error)
       failures += run("--start-in-hole, hole 0.3 mm across", corner_off, corner_in, 0, tilt_slide::kInserted);
+      // The start's stiction (robot 2026-12-21, round_c1mm): the friction holds the tip 2.5 mm behind the target, the
+      // 1 mm preload does not move it. Without --start-grace the slide ends stalled at once; with it, it goes in.
+      Plant stuck_start = anywhere;
+      stuck_start.lag = 0.0025;
+      failures += run("--start-in-hole, 2.5 mm start stiction, --start-grace 3 mm", stuck_start,
+                      [&] { tilt_slide::Config g = corner_in; g.start_grace = 0.003; return g; }(), 0,
+                      tilt_slide::kInserted);
+      failures += run("--start-in-hole, normal friction, --start-grace 3 mm", anywhere,
+                      [&] { tilt_slide::Config g = corner_in; g.start_grace = 0.003; return g; }(), 0,
+                      tilt_slide::kInserted);
+      failures += run("--start-grace without --start-in-hole", anywhere,
+                      [&] { tilt_slide::Config g = planed; g.start_grace = 0.003; return g; }(), 0, -1);
+      std::printf("(for comparison, not a check) the same start stiction without the grace:\n");
+      run("  --start-in-hole, 2.5 mm start stiction, no grace", stuck_start, corner_in, 0, tilt_slide::kInserted);
       tilt_slide::Config no_plane = corner_in;
       no_plane.has_board_plane = false;
       failures += run("--start-in-hole without --board-plane", anywhere, no_plane, 0, -1);

@@ -287,6 +287,11 @@ int main() {
     p.jam_depth = 0.002;
     Result r = simulate(p, base());
     check("jam freed by the yaw wiggle", inserted(r) && r.search->wiggles() >= 1, r);
+    std::printf("  the wiggle's slip brake held the yaw target %d cycle(s)\n", r.search->yawBrakes());
+    spiral_search::Config no_brake = base();
+    no_brake.wiggle_max_rate = 0.0;
+    Result nb = simulate(p, no_brake);
+    check("... the slip brake off: freed too, never braked", inserted(nb) && nb.search->yawBrakes() == 0, nb);
     p.free_swing_deg = 10.0;  // never
     spiral_search::Config c = base();
     c.timeout = 25.0;
