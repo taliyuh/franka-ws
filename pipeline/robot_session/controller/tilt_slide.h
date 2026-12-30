@@ -14,7 +14,7 @@
 // Before the first line:
 //   tare     1 s still in the air; the force estimate's z is cancelled by a bias press from then on.
 // Per line:
-//   tilt     rotate about the tip centre by `tilt` about a = z x d (the top toward +d), so the
+//   tilt     rotate about the tip centre by `tilt` about a = z x d (the top towards +d), so the
 //            +d edge of the tip face (the lead point) is the lowest point.
 //   descend  the target goes down at approach_speed until the tip lags it by contact_detect more
 //            than when the descent started AND the external force estimate along z (f_ext_z, from
@@ -47,7 +47,7 @@
 // feed no plane, they only move its height); without one the plane is fitted to the contacts, the level is the vertical.
 // Sideways moves (lift, move) throw once the target leads the tip by max_move_force / lateral_stiffness.
 //   upright  the tilt target ramps to 0 at upright_rate while the tip target rotates about the
-//            current lead point, pushed toward the far wall (wall_push * press / lateral
+//            current lead point, pushed towards the far wall (wall_push * press / lateral
 //            stiffness) and down.
 //            Once the tilt target is 0 it levels: the tilt target integrates against the measured tilt
 //            (as the hold's) until that is within upright_tilt_tol, at most upright_settle.
@@ -102,7 +102,7 @@ namespace tilt_slide {
 using Vector6d = Eigen::Matrix<double, 6, 1>;
 
 struct Config {
-  double slide_dir_deg = 0.0;  // slide direction d in the board plane, from base +x toward +y
+  double slide_dir_deg = 0.0;  // slide direction d in the board plane, from base +x towards +y
   double tilt_deg = 3.0;
   double peg_radius = 0.006;  // the lead point's distance from the peg axis along the slide direction
   // ... and across it (along a = z x d): an off-axis corner lead (the L-shape's corner along (-1, -1) in
@@ -751,7 +751,7 @@ class TiltSlide {
       }
       case kUpright: {
         phi_d_ = std::max(0.0, upright_start_ - c_.upright_rate * phase_time_);
-        // Rotate about the lead point (tip = lead - R(phi) r d), pushed toward the far wall.
+        // Rotate about the lead point (tip = lead - R(phi) r d), pushed towards the far wall.
         const double push = c_.wall_push * c_.press / c_.lateral_stiffness;
         Eigen::Vector3d tip = lead - c_.peg_radius * (std::cos(phi_d_) * d_ - std::sin(phi_d_) * Eigen::Vector3d::UnitZ());
         tip += push * d_;
@@ -1094,7 +1094,7 @@ class TiltSlide {
     ++(located ? locates_ : unlocates_);
   }
 
-  // The tilt correction (the start's tilt, the hold's integral) toward 0 at tilt_rate.
+  // The tilt correction (the start's tilt, the hold's integral) towards 0 at tilt_rate.
   void unwindCorrection(double dt) {
     const double correction = tilt_correction_.norm();
     if (correction > 0.0) {

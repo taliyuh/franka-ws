@@ -40,12 +40,12 @@
 // shoulder-wrist line), measured by the arm angle psi (0: elbow straight up, joint 3 at 0). --posture
 // arm-angle (default): before any mode starts, the arm moves along that self-motion to --arm-angle-deg
 // (default 0) with libfranka's internal joint position controller (tip in the
-// air: the move is stiff), then the run's null-space joint impedance pulls toward that posture. The posture
+// air: the move is stiff), then the run's null-space joint impedance pulls towards that posture. The posture
 // is then a function of the tip pose only, whatever hand guiding left. Robot 2026-11-21: after hand guiding,
 // psi varied from -61 to +1 deg between runs; at one spot the board top read 0.6 mm apart with psi 3 deg
 // apart. A null-space torque task on psi (the first try, same day) could not move the elbow against joint
 // friction (stalled 4-7 deg short) and pushed the tip 3 mm / 1.4 deg off instead: a peg slid out of the
-// fingers. --posture start: no move, the pull toward the start joint angles as before.
+// fingers. --posture start: no move, the pull towards the start joint angles as before.
 //
 // The log (1 kHz) is written when the motion ends or fails.
 
@@ -135,7 +135,7 @@ struct Options {
   // fit a local board plane when >= 3 points are given, then return over the first point and classify its contact.
   std::vector<Eigen::Vector2d> peck_touch_xy;
   // centre mode (pipeline insert, 2026-11-21: after an insertion, before the release): the peg in the hole, the tip
-  // moves straight along each of --centre-dirs-deg (base frame, from +x toward +y) from where it is, at most
+  // moves straight along each of --centre-dirs-deg (base frame, from +x towards +y) from where it is, at most
   // --centre-reach, at centre_speed, internal joint position controller, orientation kept, until it touches a wall
   // (the torque-sensor wrench's change faster than its 0.25 s mean by centre_contact_force after
   // centre_free_travel, or the tip held back centre_max_error behind the command along the move), then back to
@@ -255,7 +255,7 @@ struct Options {
   // off in z at 1000 N/m after small moves and 9 mm while the wrist pitched about base y.
   double lift_tolerance = 0.005;  // the tip at most this far below the target (outside a capture)
   double lift_timeout = 5.0;
-  double nullspace_scale = 0.05;  // fraction of the full joint gains (full_joint_gain), toward the start (or moved-to) joint angles
+  double nullspace_scale = 0.05;  // fraction of the full joint gains (full_joint_gain), towards the start (or moved-to) joint angles
   std::string posture = "arm-angle";  // or "start"
   double arm_angle_deg = 0.0;
   double posture_joint_speed = 0.15;  // rad/s, peak joint speed of the posture move
@@ -894,9 +894,9 @@ int main(int argc, char** argv) {
     if (hold_psi) {
       std::cout << "posture: move along the self-motion to arm angle "
                 << std::to_string(o.arm_angle_deg) << " deg (internal joint position controller, peak " << o.posture_joint_speed
-                << " rad/s), then the null-space pull (scale " << o.nullspace_scale << ") toward it" << std::endl;
+                << " rad/s), then the null-space pull (scale " << o.nullspace_scale << ") towards it" << std::endl;
     } else {
-      std::cout << "posture: joint impedance toward the start joint angles, null-space scale " << o.nullspace_scale
+      std::cout << "posture: joint impedance towards the start joint angles, null-space scale " << o.nullspace_scale
                 << std::endl;
     }
     if (tilt_mode) {
@@ -1123,7 +1123,7 @@ int main(int argc, char** argv) {
     log.assign(static_cast<size_t>((t_end + 120.0) * 1000.0), Sample{});
 
     // Null-space joint impedance; the stiffness scaled by nullspace_scale
-    // (damping kept): on the robot (2026-11-02) the full gains pulled the tip back toward the start
+    // (damping kept): on the robot (2026-11-02) the full gains pulled the tip back towards the start
     // pose (friction lag 3.2 mm moving away vs 0.7 mm moving back; a 66 mm lift stalled 22 mm short).
     const Vector7d full_joint_gain = (Vector7d() << 75.0, 75.0, 50.0, 50.0, 40.0, 25.0, 25.0).finished();
     const Vector7d joint_gain = o.nullspace_scale * full_joint_gain;
@@ -1910,7 +1910,7 @@ int main(int argc, char** argv) {
                    std::to_string(p.z() * 1e3) + " mm)");
             }
           }
-          // While inside the hole, gently relax lateral target perpendicular to `up` toward the actual tip position
+          // While inside the hole, gently relax lateral target perpendicular to `up` towards the actual tip position
           // so slight bore-axis misalignment or arm flexion does not build cumulative side-load wedging friction.
           if (p.z() < o.tilt.board_z_hint) {
             const Eigen::Vector3d d_perp = (p - pull_origin) - (p - pull_origin).dot(up) * up;
@@ -2663,7 +2663,7 @@ int main(int argc, char** argv) {
     bool tilt_finished = false;
     const double psi_start = psiOf(start_q);
     double last_psi = psi_start;
-    Vector6d spiral_k_live = o.stiffness;  // the spiral's gains, slewing toward the phase's set (Options::spiral_search_k_xy ...)
+    Vector6d spiral_k_live = o.stiffness;  // the spiral's gains, slewing towards the phase's set (Options::spiral_search_k_xy ...)
     double spiral_zeta_live = o.damping_ratio;
 
     auto callback = [&](const franka::RobotState& state, franka::Duration period) -> franka::Torques {
@@ -2792,7 +2792,7 @@ int main(int argc, char** argv) {
       Vector7d tau_d = jacobian.transpose() * wrench + coriolis;
       const Eigen::Matrix<double, 7, 6> jacobian_bar = mass_inverse * jacobian.transpose() * task_inertia;
       const Matrix7d nullspace = Matrix7d::Identity() - jacobian.transpose() * jacobian_bar.transpose();
-      // Null space: toward the start joint angles (with --posture arm-angle: the posture moved to).
+      // Null space: towards the start joint angles (with --posture arm-angle: the posture moved to).
       tau_d += nullspace * (joint_gain.cwiseProduct(start_q - q) - joint_damping.cwiseProduct(dq));
 
       if (log_count >= log.size()) {

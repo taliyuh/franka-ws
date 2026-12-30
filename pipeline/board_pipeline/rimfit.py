@@ -198,7 +198,7 @@ def bundle(views: list[Path], intr0, free: list[str], out_dir: Path) -> dict:
 
 
 def refine_views_frozen(views: list[Path], intr, rim_bias, out_dir: Path) -> None:
-    """Refine every view's T_cam_board on the raw distorted grayscale image with intrinsics and
+    """Refine every view's T_cam_board on the raw distorted greyscale image with intrinsics and
     rim_bias completely frozen — matching `calibrate`'s `bundle` convention without `cv2.undistort`.
     Writes out_dir/<view>/{board_fit.json, joints.json}."""
     from scipy.optimize import least_squares

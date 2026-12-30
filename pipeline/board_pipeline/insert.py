@@ -529,7 +529,7 @@ def release_width_mm(s: dict, tool=None, holes: dict | None = None, hole_name: s
     """How wide the hand opens to let go of a peg: the peg's grasp width + insert.release_margin_mm, at most
     release_width_mm (2026-11-25: 30 mm around the 2 mm triangle grasp swung a finger into the hexagon seated next to
     it in the 0.2 mm row and stopped the lift), and capped dynamically so the v3 fingers keep
-    insert.neighbor_clearance_mm from neighboring holes."""
+    insert.neighbor_clearance_mm from neighbouring holes."""
     full = float(s["release_width_mm"])
     margin, grasp_w = s.get("release_margin_mm"), getattr(tool, "grasp_width_mm", None)
     width = full if (margin is None or not grasp_w) else min(full, float(grasp_w) + float(margin))
@@ -539,7 +539,7 @@ def release_width_mm(s: dict, tool=None, holes: dict | None = None, hole_name: s
             tool, holes, hole_name, width,
             min_clearance_mm=s.get("neighbor_clearance_mm", 2.5), min_width_mm=min_w)
         if capped_by is not None and capped < width - 0.05:
-            print(f"neighbor clearance cap: release width {width:.1f} -> {capped:.1f} mm "
+            print(f"neighbour clearance cap: release width {width:.1f} -> {capped:.1f} mm "
                   f"({clear_mm:.1f} mm clear of {capped_by})")
         width = capped
     return width
@@ -829,7 +829,7 @@ def dip_slice_along(lead: dict) -> tuple[float, float] | None:
 
 
 def corner_in_lead(lead: dict, s: dict, start_in_hole_m: float | None = None) -> dict:
-    """insert.start_in_hole_m (or generalized corner_in_depth): the lead starts that far inside the
+    """insert.start_in_hole_m (or generalised corner_in_depth): the lead starts that far inside the
     hole's near rim (run-up = near rim - it) and the slide ends 1 mm + lag_margin past the far rim, instead of a
     run-up from 3 mm beyond the error disc across the board (peg_search --start-in-hole). For concave holes whose
     dip_region_m on the centre line opens past the hole centre (l_shape: a_min > 0), starts inside that opening

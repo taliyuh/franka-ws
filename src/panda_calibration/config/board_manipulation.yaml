@@ -20,7 +20,7 @@ probe:
   max_descent_m: 0.15
 
   # Orientation of panda_hand_tcp relative to the board frame. This default makes
-  # TCP +Z point toward board -Z. `pipeline check/probe` replace it per hole: the
+  # TCP +Z point towards board -Z. `pipeline check/probe` replace it per hole: the
   # held peg is turned to the hole's yaw, by the multiple of its symmetry period
   # that turns joint 7 least while keeping it off its limits (pipeline grasp.py
   # choose_turn). This value only matters for a plain probe_board run.

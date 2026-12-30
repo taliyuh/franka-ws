@@ -414,7 +414,7 @@ def resolve_tip(tool: Tool, tip_from: str | None, session_path: Path | None, hos
     return tool, "CAD"
 
 
-# ----------------------------------------------------------------- neighbor clearance (v3 fingers)
+# ----------------------------------------------------------------- neighbour clearance (v3 fingers)
 # Lower grip section (Z = 34..54 mm, the part that descends below peg tops) in hand/TCP axes, mm:
 #   Finger A (V-block, +Y): x in [-16.8, +16.8], y in [q, q + 30.0]
 #   Finger B (pusher,  -Y): x in [-10.0, +10.0], y in [-(q + 30.0), -q + 10.0]   (q = width / 2)
@@ -424,7 +424,7 @@ FINGER_B_HALF_X_MM = 10.0
 FINGER_B_DEPTH_MM = 30.0
 FINGER_B_TONGUE_MM = 10.0
 
-# Neighbor peg 2D footprints in each hole's own frame (mm; x = outward normal of longest flat).
+# Neighbour peg 2D footprints in each hole's own frame (mm; x = outward normal of longest flat).
 # Exact convex polygons for rectangle (16x12) and hexagon (17 AF); circumcircles for the rest.
 _RECT_POLY_MM = np.array([[-6.0, -8.0], [6.0, -8.0], [6.0, 8.0], [-6.0, 8.0]], dtype=float)
 _HEX_R_MM = 17.0 / math.sqrt(3.0)

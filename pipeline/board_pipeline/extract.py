@@ -242,7 +242,7 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
     if record is not None and "joint_offsets_rad" in record:
         dq = record["joint_offsets_rad"]  # the frame the release pose was measured in
     probe_argv = None
-    approach_tool = None  # the approach's tool (point, rotation: the turn it chose), for the neighbor clearance
+    approach_tool = None  # the approach's tool (point, rotation: the turn it chose), for the neighbour clearance
     if here:
         if record is None:
             raise PipelineError("--here needs a release record (the arm over the released peg)")
@@ -308,7 +308,7 @@ def run(session, args, probe_target, record: dict | None = None, here: bool = Fa
         clearance_tool, holes, args.hole, req_open_width,
         min_clearance_mm=neighbor_clear_mm, min_width_mm=min_open_width)
     if capped_by is not None and open_width < req_open_width - 0.05:
-        print(f"neighbor clearance cap: open width {req_open_width:.1f} -> {open_width:.1f} mm "
+        print(f"neighbour clearance cap: open width {req_open_width:.1f} -> {open_width:.1f} mm "
               f"({clear_mm:.1f} mm clear of {capped_by})")
     print(f"\nextract {args.hole} ({shape}): the peg at {where}, ({pose[0, 3] * 1e3:.2f}, {pose[1, 3] * 1e3:.2f}) mm; "
           f"board {board_z * 1e3:.2f} mm; descent from {hover_z * 1e3:.2f} to at most {min_z * 1e3:.2f} mm; fingers "

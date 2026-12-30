@@ -84,7 +84,7 @@ eye_in_hand:
     views: 30
     # Extra views from the robot's side of the board (camera between the base and
     # the board, looking away from the robot), visited from READY before the
-    # look pose: the views above all look back toward the base. 0 turns them off.
+    # look pose: the views above all look back towards the base. 0 turns them off.
     robot_side_views: 4
     bundle_free: [fx, fy, cx, cy]     # refined by bundle adjustment, only with --fit-intrinsics
     # Chain error terms (quoted: YAML reads off as false), see eye_in_hand.chain_model.
@@ -522,7 +522,7 @@ submission:
     # all of them: each try, and the regrasp insert, stops after this many such attempts (2026-12-03, user: one
     # attempt, regrasp, one attempt). null: no cap.
     multi_line_attempts: 1
-  # Speed-optimized overrides applied only in `pipeline submission` (campaign keeps insert.* defaults):
+  # Speed-optimised overrides applied only in `pipeline submission` (campaign keeps insert.* defaults):
   insert_overrides:
     merge_fci: true
     free_move_speed_m_s: 0.25

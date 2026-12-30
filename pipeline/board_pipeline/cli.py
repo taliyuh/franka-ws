@@ -557,7 +557,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "positions, merging FCI connections, using faster free-air speeds, and calling mnet-client "
                     "finished/skipped services after every subtask.")
     ssub = p.add_subparsers(dest="action", required=True, metavar="ACTION")
-    sc = ssub.add_parser("start", help="initialize a new ManipulationNet submission (pegs in feeder sockets)")
+    sc = ssub.add_parser("start", help="initialise a new ManipulationNet submission (pegs in feeder sockets)")
     sc.add_argument("--fresh", action="store_true", help="replace an existing submission")
     sc = ssub.add_parser("run", help="run (or resume) the 20-hole submission")
     sc.add_argument("--max-inserts", type=int, default=None, metavar="N", help="stop after N subtasks")

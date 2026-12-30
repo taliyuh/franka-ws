@@ -63,7 +63,7 @@ One line of it finds a hole within about 0.6 mm at 0.03 mm clearance, which a fl
 
 1. tare the force estimate in the air, move to the line's start before the hole (`--hole-xy`);
 2. tilt the peg `--tilt-deg` so that one point of it leads, go down until the board stops it, press;
-3. slide toward the hole; over the hole the lead point drops in and the far wall stops it;
+3. slide towards the hole; over the hole the lead point drops in and the far wall stops it;
 4. turn upright about that point, then hold: press down with the tilt, yaw and sideways position giving way;
 5. a stalled hold wiggles the tilt, then sweeps the yaw, then backs off 2 mm and tries again.
 

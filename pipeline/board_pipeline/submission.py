@@ -316,7 +316,7 @@ def _do_extract(session, sub: dict, holes: dict, probe_target, state: dict, shap
     state["pending"] = {"action": "extract", "shape": shape, "hole": hole}
     save_state(session, state)
     started = time.monotonic()
-    # Exclude empty feeder sockets from neighbor-clearance checks so already-picked pegs don't cap open_width.
+    # Exclude empty feeder sockets from neighbour-clearance checks so already-picked pegs don't cap open_width.
     occupied_feeders = {peg["at"] for peg in state["pegs"].values() if str(peg["at"]).startswith("feeder_")}
     active_holes = {k: v for k, v in holes.items() if not v.get("feeder") or k == hole or k in occupied_feeders}
     # Feeder pegs sit free on the tabletop (no 22 mm bore walls to hold them laterally during pull), so use stiff

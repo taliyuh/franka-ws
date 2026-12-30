@@ -107,7 +107,7 @@ without `base_calibration` (from before 2026-11-19) fit both, as before.
 3. `plan`: plans 30 views around the board (joint limits, table clearance
    along every path, whole board in the image). They stay within `plan.box_deg`
    of the look pose, which sees the board from its far side, so they all look
-   back toward the robot base. A bias along that direction then does not average
+   back towards the robot base. A bias along that direction then does not average
    out. Therefore 4 more views (`calibrate.robot_side_views`, 0 turns them off)
    look at the board from the robot's side. In those the camera is between the
    base and the board, looking away from the robot: 30–50° from vertical

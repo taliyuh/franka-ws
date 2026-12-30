@@ -151,7 +151,7 @@ class Calibration:
 # Views from the robot's side of the board: the camera between the base and the
 # board, looking away from the robot. The look pose sees the board from its far
 # side and the views of plan_views stay within box_deg of it, so they all look
-# back toward the base, and a bias along that direction does not average out.
+# back towards the base, and a bias along that direction does not average out.
 # Oblique views constrain the camera distance, the focal length and the scale
 # term far better than frontal ones, and views from opposite sides cancel a bias
 # along the viewing direction. Past about 50 deg the rim edges are foreshortened
@@ -198,7 +198,7 @@ def robot_side_views(count, centre, normal, base_board, x, visible, clear, segme
     box = np.radians([ROBOT_SIDE_J1_DEG] + [ROBOT_SIDE_BOX_DEG] * 5 + [0.0])
     lo = np.maximum(panda.LOWER + p.limit_margin, ready - box)
     hi = np.minimum(panda.UPPER - p.limit_margin, ready + box)
-    # READY turned about the base toward each side gives IK a start for the side views.
+    # READY turned about the base towards each side gives IK a start for the side views.
     # Each sample tries only the seed turned nearest to it: about 97% of samples
     # are rejected, and trying all five seeds on each made this search take
     # several minutes (2026-11-19: every accepted view came from the nearest seed).
@@ -849,7 +849,7 @@ def mean_transform(transforms):
 
 
 def fit_board_pose_soft_l1(transforms) -> np.ndarray:
-    """6-DOF board pose minimizing soft_l1 corner-point residuals (mm) across views,
+    """6-DOF board pose minimising soft_l1 corner-point residuals (mm) across views,
     matching `calibrate`'s `chain_model` objective."""
     v0 = panda.to_vec(mean_transform(transforms))
     if len(transforms) <= 1:

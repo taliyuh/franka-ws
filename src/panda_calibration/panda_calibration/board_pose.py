@@ -1,4 +1,4 @@
-"""ROS-independent board-pose artifact validation and target geometry."""
+"""ROS-independent board-pose artefact validation and target geometry."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def signed_board_clearance(tcp_pose: np.ndarray,
 
 
 def load_board_pose(path: str) -> tuple[str, np.ndarray, float]:
-    """Load and validate the canonical robot-base to board transform artifact."""
+    """Load and validate the canonical robot-base to board transform artefact."""
     with open(path, 'r', encoding='utf-8') as handle:
         artifact = json.load(handle)
 

@@ -1,4 +1,4 @@
-"""Tests for dynamic neighbor-clearance capping of extract open_width and insert release_width."""
+"""Tests for dynamic neighbour-clearance capping of extract open_width and insert release_width."""
 
 from __future__ import annotations
 

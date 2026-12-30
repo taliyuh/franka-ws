@@ -3,7 +3,7 @@
 
 The policy is a contextual bandit: per hole (5 shapes x 0.2 / 1 mm) and hole error radius it gives one action, taken
 once per insert. This evaluates its deterministic mean at the robot's error (--error-mm, the study's 1.25 mm) and maps
-it exactly as the training env did (PathBanditEnv.paths: the same caches, quantization and caps):
+it exactly as the training env did (PathBanditEnv.paths: the same caches, quantisation and caps):
 
   yaw    -> the slide direction: ONE lead in config/tilt_leads.yaml's format at exactly the commanded hole-frame
             direction (no symmetric copies: the policy never tried them, and on the robot the base frame breaks the
@@ -48,7 +48,7 @@ def robot_hole(shape: str, clearance_mm: float) -> str:
 
 
 def actor_mean(state: dict, obs: np.ndarray) -> np.ndarray:
-    """rsl_rl MLPModel actor (Linear-ELU-Linear-ELU-Linear, no obs normalization): the deterministic action."""
+    """rsl_rl MLPModel actor (Linear-ELU-Linear-ELU-Linear, no obs normalisation): the deterministic action."""
     x = torch.from_numpy(obs)
     layers = sorted({int(k.split(".")[1]) for k in state if k.startswith("mlp.") and k.endswith(".weight")})
     for i, idx in enumerate(layers):

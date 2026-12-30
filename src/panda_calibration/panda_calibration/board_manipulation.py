@@ -1,6 +1,6 @@
 """Probe a board-relative point with the Panda.
 
-The board pose is deliberately an input artifact.  Calibration and board-pose
+The board pose is deliberately an input artefact.  Calibration and board-pose
 refinement can run independently, then publish a JSON file with ``T_base_board``
 for this program to consume. Every approach and descent move is sent to
 franka_ros' ``position_joint_trajectory_controller`` (libfranka joint position
@@ -388,7 +388,7 @@ def load_manipulation_config(path: str | None) -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board-pose', required=True, help='JSON artifact containing T_base_board')
+    parser.add_argument('--board-pose', required=True, help='JSON artefact containing T_base_board')
     parser.add_argument('--offset', nargs=3, type=float, required=True, metavar=('X', 'Y', 'Z'),
                         help='pen-tip offset in board axes, in metres')
     parser.add_argument(
@@ -409,7 +409,7 @@ def main(argv=None) -> int:
                         help='largest joint difference accepted between an IK solution and '
                              'the previous one (--ik-seed for the first), default 0.5')
     parser.add_argument('--dry-run', action='store_true',
-                        help='validate artifact and IK without sending trajectories')
+                        help='validate artefact and IK without sending trajectories')
     parser.add_argument('--yes', action='store_true',
                         help='skip the approach confirmation (never skip physical e-stop checks)')
     parser.add_argument('--where', action='store_true',

@@ -166,7 +166,7 @@ def test_extract_clamps_hover_z_above_board_and_levels_pose(tmp_path, monkeypatc
     target = session_dir / "targets" / "hexagon_c3mm.json"
     target.write_text(json.dumps({"T_base_board": board.tolist(), "board_surface_z_m": 0.025,
                                   "source": {"board_pose_sha256": "sha"}}))
-    # a real grasp.Tool: the release path gives the neighbor clearance the approach tool with the release turn
+    # a real grasp.Tool: the release path gives the neighbour clearance the approach tool with the release turn
     tool = grasp.Tool(shape="hexagon", rotation=grasp.FLIP, tip_offset=np.array([0.0, 0.0152, 0.039]),
                       point=np.array([0.0, 0.0]), peg_yaw=0.0, grasp_width_mm=12.519, period=math.radians(60.0))
 
